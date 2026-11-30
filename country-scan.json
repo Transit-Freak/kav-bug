@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-30T02:47:56.997Z",
+  "generatedAt": "2026-11-30T09:31:34.783Z",
   "sourceZip": "gtfs.zip",
   "navigationScan": {
     "status": "completed",
@@ -8,7 +8,7 @@
     "responses": 38620,
     "failures": 0,
     "found": 432,
-    "completedAt": "2026-11-30T02:47:36.357Z"
+    "completedAt": "2026-11-30T09:31:14.137Z"
   },
   "totalLines": 6679,
   "totalIssues": 682,
