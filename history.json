@@ -786,5 +786,11 @@
   "totalLines": 6706,
   "realCount": 162,
   "totalWasteDayKm": 704
+ },
+ {
+  "date": "2026-12-03",
+  "totalLines": 6703,
+  "realCount": 161,
+  "totalWasteDayKm": 690
  }
 ]
