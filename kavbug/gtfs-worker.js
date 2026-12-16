@@ -130,6 +130,7 @@ onmessage = async (e) => {
           number: (f[ix["route_short_name"]] || "").trim(),
           name: (f[ix["route_long_name"]] || "").trim(),
           agencyId: f[ix["agency_id"]],
+          desc: ix["route_desc"] != null ? (f[ix["route_desc"]] || "").trim() : "",
         });
       }) },
     }, (p) => prog("קורא תחנות וקווים", p));
@@ -139,8 +140,23 @@ onmessage = async (e) => {
       return;
     }
 
-    // ---- מעבר 2: stop_times (הקובץ הגדול), מקובץ לפי נסיעה ----
-    // דדופ לפי חתימת מסלול (תחנה ראשונה|אחרונה|מספר תחנות) -> נציג אחד.
+    // ---- מעבר 2: trips -> route_id + shape_id (לפני stop_times, כדי שהחתימה תכלול את הקו) ----
+    const tripRoute = new Map();
+    const tripShape = new Map();
+    await runUnzip(u8, {
+      "trips.txt": { onLine: rowHandler((f, ix) => {
+        const t = f[ix["trip_id"]];
+        tripRoute.set(t, f[ix["route_id"]]);
+        if (ix["shape_id"] != null) {
+          const sid = (f[ix["shape_id"]] || "").trim();
+          if (sid) tripShape.set(t, sid);
+        }
+      }) },
+    }, (p) => prog("מקשר קווים", p));
+
+    // ---- מעבר 3: stop_times (הקובץ הגדול), מקובץ לפי נסיעה ----
+    // דדופ לפי חתימת מסלול (קו|תחנה ראשונה|אחרונה|מספר תחנות) -> נציג אחד.
+    // הקו בחתימה: שני קווים עם אותן תחנות קצה ואותו מספר תחנות לא "בולעים" זה את זה.
     const bySig = new Map();
     let curTrip = null, curRows = null;
     const flush = () => {
@@ -150,9 +166,9 @@ onmessage = async (e) => {
       if (hits >= MIN) {
         curRows.sort((a, b) => a[0] - b[0]);
         const ids = curRows.map((r) => r[1]);
-        const sig = ids[0] + "|" + ids[ids.length - 1] + "|" + ids.length;
+        const sig = (tripRoute.get(curTrip) || "") + "|" + ids[0] + "|" + ids[ids.length - 1] + "|" + ids.length;
         const ex = bySig.get(sig);
-        if (!ex || hits > ex.hits) bySig.set(sig, { trip: curTrip, hits, ids });
+        if (!ex || hits > ex.hits) bySig.set(sig, { trip: curTrip, hits, ids, dists: curRows.map((r) => r[2]) });
       }
     };
     await runUnzip(u8, {
@@ -160,28 +176,13 @@ onmessage = async (e) => {
         onLine: rowHandler((f, ix) => {
           const t = f[ix["trip_id"]];
           if (t !== curTrip) { flush(); curTrip = t; curRows = []; }
-          curRows.push([+f[ix["stop_sequence"]], f[ix["stop_id"]]]);
+          // shape_dist_traveled — מיקום התחנה על המסלול (מטרים), להצמדה ב-data.js
+          const dm = ix["shape_dist_traveled"] != null ? f[ix["shape_dist_traveled"]] : "";
+          curRows.push([+f[ix["stop_sequence"]], f[ix["stop_id"]], dm === "" || dm == null || !isFinite(+dm) ? null : +dm]);
         }),
         onEnd: flush,
       },
     }, (p) => prog("מנתח לוחות תחנות (זה החלק הארוך)", p));
-
-    // ---- מעבר 3: trips רק עבור הנציגים -> route_id + shape_id ----
-    const repTrips = new Set();
-    for (const v of bySig.values()) repTrips.add(v.trip);
-    const tripRoute = new Map();
-    const tripShape = new Map();
-    await runUnzip(u8, {
-      "trips.txt": { onLine: rowHandler((f, ix) => {
-        const t = f[ix["trip_id"]];
-        if (!repTrips.has(t)) return;
-        tripRoute.set(t, f[ix["route_id"]]);
-        if (ix["shape_id"] != null) {
-          const sid = (f[ix["shape_id"]] || "").trim();
-          if (sid) tripShape.set(t, sid);
-        }
-      }) },
-    }, (p) => prog("מקשר קווים", p));
 
     // ---- בניית קווים: נציג אחד לכל route ----
     // עדיפות ראשונה: נציג שיש לו shape (אחרת אין מסלול לצייר/לנתח — לא במצב
@@ -228,10 +229,10 @@ onmessage = async (e) => {
       const info = routes.get(rid);
       if (!info) continue;
       const pts = [];
-      for (const id of entry.ids) {
+      entry.ids.forEach((id, k) => {
         const s = stops.get(id);
-        if (s) pts.push({ id, name: s.name, lat: +s.lat.toFixed(5), lng: +s.lng.toFixed(5) });
-      }
+        if (s) pts.push({ id, name: s.name, lat: +s.lat.toFixed(5), lng: +s.lng.toFixed(5), distM: entry.dists ? entry.dists[k] : null });
+      });
       if (pts.length < 2) continue;
       const op = agencies.get(info.agencyId) || "";
       const sid = tripShape.get(entry.trip);
@@ -243,6 +244,7 @@ onmessage = async (e) => {
         name: info.name || ("קו " + info.number),
         stops: pts,
         shape,
+        _desc: info.desc || "",
       });
     }
     lines.sort((a, b) => (a.operator + a.number).localeCompare(b.operator + b.number, "he", { numeric: true }));
@@ -255,6 +257,8 @@ onmessage = async (e) => {
         center: { lat: +((minLat + maxLat) / 2).toFixed(5), lng: +((minLng + maxLng) / 2).toFixed(5) },
         zoom: 12,
         lines,
+        // כל התחנות בתיבה — לזיהוי שלוחה שמגיעה לתחנה שהקו לא עוצר בה
+        allStops: [...cityStops].map((id) => { const s = stops.get(id); return { id, name: s.name, lat: s.lat, lng: s.lng }; }),
       },
     });
   } catch (err) {

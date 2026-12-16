@@ -172,6 +172,13 @@
     return haversine(L.stops[lo], L.stops[hi]);
   }
 
+  // מרחק בין שתי תחנות של קו לפי shape_dist_traveled (ק"מ), או null אם חסר/לא עולה
+  function gtfsSpanKm(L, p, q) {
+    const a = L.stops[p] && L.stops[p].distM, b = L.stops[q] && L.stops[q].distM;
+    if (a == null || b == null || a === "" || b === "" || !isFinite(+a) || !isFinite(+b) || +b < +a) return null;
+    return (+b - +a) / 1000;
+  }
+
   // עיקוף מיותר — השוואת קו אחד מול *כל* הקווים שמחברים את אותן שתי תחנות,
   // ושימוש בקצר שבהם כאמת-מידה (לא מול קו יחיד שרירותי).
 
@@ -491,8 +498,9 @@
         // להגיע ל-Y, וכך roadA מנופח לכל היקף הלולאה (היה הבאג בקו 465/469: תחנות
         // 8,9,10 על "הרב פנחס לוין" בסדר-shape הפוך → מקטע 8→9 נמדד 555מ' במקום
         // ~200מ'). מקטע כזה אינו אמין למדידת-עיקוף — מדלגים.
-        if (L._snap && L._snap[i] && L._snap[i + 1] &&
-            L._snap[i + 1].gnear < L._snap[i].gnear) continue;
+        // (תחנה שהוצמדה לפי shape_dist_traveled — gnear ריק — לא עוברת את שערי ההצמדה האלה.)
+        if (L._snap && L._snap[i] && L._snap[i + 1] && L._snap[i].gnear != null &&
+            L._snap[i + 1].gnear != null && L._snap[i + 1].gnear < L._snap[i].gnear) continue;
         // שער ארטיפקט-הצמדה. שני כיוונים, שני מבחנים — לא ניתן לאחד לבדיקה
         // סימטרית אחת (נבדק אמפירית על סריקה ארצית מלאה, ראה השוואה למטה):
         // (1) "נתקעה מוקדם" (קו 90 בצפת: "קניון/הגליל" נתקעה ב-along 5.0 במקום
@@ -698,6 +706,12 @@
               }
               return null;
             })(),
+            // מקטע ראשון/אחרון בנסיעה — יציאה ממסוף או סיבוב בקצה, לא "לולאה" באמצע המסלול
+            terminalSegment: p === 0 || q === L.stops.length - 1,
+            // שתי התחנות מוקמו על ה-shape לפי shape_dist_traveled (ולא בהטלה — שם המיקום פחות בטוח)
+            placed: L._snap ? !!(L._snap[p] && L._snap[q] && L._snap[p].gtfs && L._snap[q].gtfs) : null,
+            // המרחק בין שתי התחנות לפי shape_dist_traveled של משרד התחבורה, בקו הנבדק ובקו-הייחוס
+            gtfsKm: gtfsSpanKm(L, p, q), refGtfsKm: gtfsSpanKm(f.ref, Math.min(f.refBi, f.refBj), Math.max(f.refBi, f.refBj)),
             lineRoadKm: f.roadA, refNumber: f.ref.number, refRoadKm: f.roadB,
             excessKm: f.excess, ratio: f.ratio,
             // מרחק בין נקודות-המוצא של שני הקווים (שער 0 — נקודת מוצא משותפת).
@@ -752,88 +766,98 @@
     return out;
   }
 
-  // מצמיד כל תחנה למיקומה לאורך מסלול ה-shape (הטלה, לא קודקוד קרוב), בצורה
-  // מונוטונית ועמידה ללולאות — ומחזיר גם פוליגון מדויק לכל מקטע בין תחנות.
+  // מיקום כל תחנה על ה-shape, ופוליגון לכל מקטע בין תחנות עוקבות.
+  // מקור ראשון: shape_dist_traveled מ-stop_times (stop.distM, מטרים מתחילת ה-shape) — כך
+  // מוצמדת תחנה למעבר הנכון גם כשה-shape עובר לידה פעמיים (כביש דו-מסלולי, פרסה, מחלף:
+  // קו 185 באליקים). המרחק של משרד התחבורה לא תמיד נכון (צומת תבור: 800 מ' הצידה), ולכן
+  // הוא מתקבל רק אם הוא עולה, לא קצר מהקו האווירי מהתחנה הקודמת, ויש מעבר של ה-shape ליד
+  // התחנה בסביבת המיקום הזה. תחנה שנכשלה בבדיקה — היטל על ה-shape, במעבר הקרוב למיקום
+  // המשוער בין התחנות השכנות, ולא לפני התחנה הקודמת.
+  const PASS_KM = 0.06;   // מעבר של ה-shape ליד התחנה: עד 60 מ' ממנה
+  const FAR_KM = 0.12;    // תחנה רחוקה מכל מעבר — עדיין מתקבלת עד 120 מ'
   function snapStopsToShape(stops, shape) {
     if (!shape || shape.length < 2) return null;
-    // מרחק מצטבר לאורך ה-shape
-    // מרחק מצטבר לאורך ה-shape — קירוב מישורי מהיר (בלי trig לכל נקודה).
-    // cos(lat) קבוע סביב מרכז ה-shape; מספיק מדויק למרחקים מקומיים.
-    const kxc = 111.32 * Math.cos(shape[0][0] * Math.PI / 180), kyc = 110.57;
-    const cum = [0];
-    for (let i = 1; i < shape.length; i++) {
-      const dlat = (shape[i][0] - shape[i - 1][0]) * kyc;
-      const dlng = (shape[i][1] - shape[i - 1][1]) * kxc;
-      cum[i] = cum[i - 1] + Math.sqrt(dlat * dlat + dlng * dlng);
+    const n = shape.length, D2R = Math.PI / 180, ky = 110.574;
+    const cum = new Array(n); cum[0] = 0;
+    for (let i = 1; i < n; i++) {
+      const kx = 111.32 * Math.cos((shape[i][0] + shape[i - 1][0]) / 2 * D2R);
+      const dy = (shape[i][0] - shape[i - 1][0]) * ky, dx = (shape[i][1] - shape[i - 1][1]) * kx;
+      cum[i] = cum[i - 1] + Math.sqrt(dx * dx + dy * dy);
     }
-    const total = cum[cum.length - 1];
-
-    // הצמדה מונוטונית בשני-מצביעים: לכל תחנה סורקים את ה-shape *קדימה* החל
-    // ממיקום התחנה הקודמת, שומרים את ההטלה הקרובה ביותר, ועוצרים רק אחרי
-    // שעברנו מרחק-נסיעה משמעותי (LOOKAHEAD) מעבר לנקודה הטובה ביותר בלי שיפור.
-    // כך כל מקטע-shape נסרק ~פעם אחת בסך הכול (O(shape) לכל קו) — מהיר — בלי
-    // החלון הקשיח שגרם ל-cascade והצמיד תחנות לאינדקסים שגויים. הסף נמדד לפי
-    // ק"מ אמיתיים על ה-shape, כך שגם עיקופים/פערים גדולים בין תחנות נתפסים.
-    // הצמדה מונוטונית בשני-מצביעים: לכל תחנה סורקים את ה-shape *קדימה* מ-jSeg.
-    // עוצרים רק כשמצאנו הטלה *קרובה באמת* (≤NEAR מ') לתחנה ועברנו מעט מעבר לה —
-    // זה מבטיח שלא נעצר על נקודה "קרובה-למדי" בתחילת לולאה (שגרם לקריסת לולאות
-    // ולתקלות הפוכות), אלא נמשיך לסרוק עד נקודת המעבר האמיתית של התחנה גם אם
-    // היא אחרי לולאה ארוכה. קו רגיל (תחנה על ה-shape) נעצר מיד → O(shape) לקו.
-    // CAP קשיח מונע סריקת מסלול בין-עירוני שלם כשתחנה רחוקה מה-shape (רעש GPS).
-    const pos = []; // {along, seg, t}
-    let jSeg = 0;
-    const ky = 110.57; // ק"מ למעלת-lat
-    const NEAR2 = 0.04 * 0.04; // "ודאי": ≤40מ' (בק"מ²)
-    // תקרת-בטיחות לסריקה קדימה כשאין הצמדה "ודאית". חייבת לגשר על *הפער הגדול
-    // ביותר בין שתי תחנות עוקבות* לאורך ה-shape — בקווים בין-עירוניים הפער מגיע
-    // ל-60–70 ק"מ (למשל ירושלים→מחלף בצפון). ערך נמוך מדי (היה 15) גרם לקריסת-
-    // הצמדה מצטברת בכל החצי הצפוני של הקו: כל התחנות "נתקעות" בנקודת-shape
-    // מוקדמת אחת → גאומטריה מנוונת (קו ירוק מרחף) ומדידת-מרחק שגויה (עיקוף-שווא).
-    // 200 ק"מ מכסה כל פער-תחנות סביר בישראל; ההצמדה ה"ודאית" (≤40מ') ממילא עוצרת
-    // מוקדם לרוב התחנות, כך שאין עלות-ביצועים מורגשת בקווים עירוניים.
-    const CAP_KM = 200;
-    for (let s = 0; s < stops.length; s++) {
-      const st = stops[s];
-      const plat = st.lat, plng = st.lng;
-      const kx = 111.32 * Math.cos(plat * Math.PI / 180); // ק"מ למעלת-lng (קבוע לתחנה)
-      let best = null;
-      for (let i = jSeg; i < shape.length - 1; i++) {
+    const total = cum[n - 1];
+    const segAt = (km) => { let lo = 0, hi = n - 1; while (lo < hi - 1) { const m = (lo + hi) >> 1; if (cum[m] <= km) lo = m; else hi = m; } return lo; };
+    // כל המעברים של ה-shape ליד התחנה בטווח מקטעים [i0, i1): לכל מעבר ההיטל הקרוב בו
+    function passes(st, i0, i1) {
+      const kx = 111.32 * Math.cos(st.lat * D2R), list = [];
+      let run = null, best = null;
+      for (let i = Math.max(0, i0); i < Math.min(n - 1, i1); i++) {
         const sa = shape[i], sb = shape[i + 1];
-        const ax = (sa[1] - plng) * kx, ay = (sa[0] - plat) * ky;
-        const bx = (sb[1] - plng) * kx, by = (sb[0] - plat) * ky;
-        const dx = bx - ax, dy = by - ay;
+        const ax = (sa[1] - st.lng) * kx, ay = (sa[0] - st.lat) * ky;
+        const dx = (sb[1] - st.lng) * kx - ax, dy = (sb[0] - st.lat) * ky - ay;
         const len2 = dx * dx + dy * dy || 1e-12;
-        let t = -(ax * dx + ay * dy) / len2;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const cx = ax + t * dx, cy = ay + t * dy;
-        const d2 = cx * cx + cy * cy; // ק"מ²
-        if (!best || d2 < best.d2) {
-          const along = cum[i] + t * (cum[i + 1] - cum[i]);
-          best = { d2, seg: i, t, along };
-        }
-        // עצירה רק על הצמדה ודאית (ולאחר שעברנו מעט) — או בתקרת הבטיחות.
-        if ((best.d2 < NEAR2 && i > best.seg) || cum[i] - cum[best.seg] > CAP_KM) break;
+        let t = -(ax * dx + ay * dy) / len2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const d = Math.hypot(ax + t * dx, ay + t * dy);
+        const c = { seg: i, t, along: cum[i] + t * (cum[i + 1] - cum[i]), d };
+        if (!best || d < best.d) best = c;
+        if (d <= PASS_KM) {
+          if (run) { if (d < run.d) run = list[list.length - 1] = c; }
+          else { run = c; list.push(c); }
+        } else run = null;
       }
-      if (!best) {
-        const i = shape.length - 2;
-        best = { d2: 0, seg: i, t: 1, along: cum[cum.length - 1] };
+      return { list, best };
+    }
+    const crow = (a, b) => haversine(a, b);
+    // shape_dist_traveled במטרים, מותאם לאורך ה-shape כפי שנמדד כאן כשהתחנה האחרונה בסופו
+    const num = (v) => (v == null || v === "" || !isFinite(+v)) ? null : +v;
+    const lastD = stops.length ? num(stops[stops.length - 1].distM) : null;
+    let scale = 0.001;
+    if (lastD > 0) { const r = total / (lastD / 1000); if (r > 0.97 && r < 1.03) scale = r / 1000; }
+    const exp = stops.map((s) => { const v = num(s.distM); return v == null ? null : v * scale; });
+    const pos = new Array(stops.length), gtfs = new Array(stops.length).fill(false);
+    let prev = -1;
+    for (let s = 0; s < stops.length; s++) {
+      if (exp[s] == null) continue;
+      const step = prev >= 0 ? exp[s] - exp[prev] : exp[s];
+      if (prev >= 0 && (step < 0 || step < crow(stops[prev], stops[s]) * 0.9 - 0.03)) continue;
+      // המיקום הצפוי נמדד מהתחנה הקודמת שהוצמדה, כך שהפרש קטן באורך ה-shape לא מצטבר
+      const e = prev >= 0 ? pos[prev].along + step : exp[s];
+      const tol = 0.15 + 0.02 * step;
+      const r = passes(stops[s], segAt(Math.max(0, e - tol)), segAt(Math.min(total, e + tol)) + 1);
+      let b = null;
+      for (const p of r.list) if (Math.abs(p.along - e) <= tol && (!b || Math.abs(p.along - e) < Math.abs(b.along - e))) b = p;
+      if (!b && r.best && r.best.d <= FAR_KM && Math.abs(r.best.along - e) <= tol) b = r.best;
+      if (!b || (prev >= 0 && b.along < pos[prev].along)) continue;
+      pos[s] = b; gtfs[s] = true; prev = s;
+    }
+    let lastAlong = 0;
+    for (let s = 0; s < stops.length; s++) {
+      if (gtfs[s]) { lastAlong = pos[s].along; continue; }
+      let nx = s + 1; while (nx < stops.length && !gtfs[nx]) nx++;
+      const hiAlong = nx < stops.length ? pos[nx].along : total;
+      // המיקום המשוער: בין התחנה הקודמת לבאה שהוצמדה, לפי היחס בין המרחקים האוויריים
+      const a = s > 0 ? crow(stops[s - 1], stops[s]) : 0;
+      let e = lastAlong + a;
+      if (s > 0 && nx < stops.length) {
+        let b = 0;
+        for (let j = s; j < nx; j++) b += crow(stops[j], stops[j + 1]);
+        e = lastAlong + (hiAlong - lastAlong) * (a + b > 0 ? a / (a + b) : 0.5);
       }
-      pos.push(best);
-      jSeg = best.seg; // המצביע מתקדם קדימה בלבד (סדר נסיעה)
+      const r = passes(stops[s], segAt(lastAlong), segAt(hiAlong) + 1);
+      let b = null;
+      for (const p of r.list) if (p.along >= lastAlong && p.along <= hiAlong && (!b || Math.abs(p.along - e) < Math.abs(b.along - e))) b = p;
+      if (!b && r.best && r.best.along >= lastAlong && r.best.along <= hiAlong) b = r.best;
+      if (!b) { const i = segAt(lastAlong); b = { seg: i, t: cum[i + 1] > cum[i] ? (lastAlong - cum[i]) / (cum[i + 1] - cum[i]) : 0, along: lastAlong }; }
+      pos[s] = b; lastAlong = b.along;
     }
 
-    // אינדקס נקודת-ה-shape הקרובה ביותר לכל תחנה — *ללא* אילוץ מונוטוני (סריקה
-    // גלובלית). משמש לזיהוי "היפוך-סדר": כשתחנה עוקבת B קרובה לנקודת-shape
-    // שלפני זו של A, ה-shape חוצה את עצמו והתחנות יושבות עליו בסדר הפוך לסדר
-    // הנסיעה (אשכול תחנות צפוף על אותו רחוב בקו מעגלי). במצב כזה ההצמדה
-    // המונוטונית נאלצת "לקפוץ" קדימה סביב הלולאה ולנפח את המקטע — ולכן מקטע כזה
-    // אינו אמין לזיהוי עיקוף. נסרק בזול (קרבת-קודקוד, לא הטלה).
-    const gnear = new Array(stops.length);
+    // לתחנה שלא הוצמדה לפי GTFS: קודקוד ה-shape הקרוב ביותר בלי אילוץ סדר. משמש את שערי
+    // ארטיפקט-ההצמדה ב-detectCrossRef (תחנות בסדר הפוך על shape שחוצה את עצמו).
+    const gnear = new Array(stops.length).fill(null);
     for (let s = 0; s < stops.length; s++) {
-      const plat = stops[s].lat, plng = stops[s].lng;
-      const kx = 111.32 * Math.cos(plat * Math.PI / 180);
+      if (gtfs[s]) continue;
+      const plat = stops[s].lat, plng = stops[s].lng, kx = 111.32 * Math.cos(plat * D2R);
       let bi = 0, bd = Infinity;
-      for (let i = 0; i < shape.length; i++) {
+      for (let i = 0; i < n; i++) {
         const dy = (shape[i][0] - plat) * ky, dx = (shape[i][1] - plng) * kx;
         const d2 = dy * dy + dx * dx;
         if (d2 < bd) { bd = d2; bi = i; }
@@ -870,8 +894,9 @@
     // מיקום-הצמדה לכל תחנה (נקודת-הטלה על ה-shape + אינדקס-מקטע + מרחק-לאורך).
     // נשמר על הקו (_snap) כדי שאפשר יהיה לחתוך את ה-shape הגולמי בין *כל* שתי
     // תחנות בצורה עמידה — גם כשמקטע _geom בודד יצא מנוון (הצמדה לא-מונוטונית).
-    const posOut = pos.map((P, i) => ({ seg: P.seg, t: P.t, along: P.along, proj: projOf(P), gnear: gnear[i], gnearAlong: cum[gnear[i]] }));
-    return { segs, roadDist, pos: posOut };
+    const posOut = pos.map((P, i) => ({ seg: P.seg, t: P.t, along: P.along, proj: projOf(P), gtfs: gtfs[i],
+      gnear: gnear[i], gnearAlong: gnear[i] == null ? null : cum[gnear[i]] }));
+    return { segs, roadDist, pos: posOut, cum };
   }
 
   function analyzeCity(cityName, opt) {
@@ -885,11 +910,12 @@
       if (L.shape && L.shape.length > 1) {
         L.shape = despikeShape(L.shape); // ניקוי מחטים לפני הצמדה ומדידה
         const r = snapStopsToShape(L.stops, L.shape);
-        if (r) { L._geom = r.segs; L._roadDist = r.roadDist; L._snap = r.pos; anyShape = true; }
+        if (r) { L._geom = r.segs; L._roadDist = r.roadDist; L._snap = r.pos; L._cum = r.cum; anyShape = true; }
       }
     }
     const city = {
       name: cityName, key: c.key, center: c.center, zoom: c.zoom, lines, _minExcess: minExcess,
+      _allStops: (opt && opt.allStops) || c.allStops || null,
     };
     if (anyShape) {
       // מדידה לפי הכביש האמיתי, ואז זיהוי+סיכום — פעם אחת בלבד.
@@ -897,6 +923,7 @@
     }
     // אין shape — זיהוי לפי קו אווירי בלבד
     detectCrossRef(lines);
+    markEdges(lines);
     return summarize(city);
   }
 
@@ -916,7 +943,7 @@
     const cum = [0];
     for (let i = 1; i < pts.length; i++)
       cum[i] = cum[i - 1] + haversine({ lat: pts[i - 1][0], lng: pts[i - 1][1] }, { lat: pts[i][0], lng: pts[i][1] });
-    const brg = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const brg = (a, b) => Math.atan2((b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180), b[0] - a[0]);
     const cturn = [0];
     let prev = null;
     for (let i = 1; i < pts.length; i++) {
@@ -953,7 +980,7 @@
       const last = L._geom.length - 1;
       let added = false;
       for (let i = 0; i < L._geom.length; i++) {
-        if (i === 0 || i === last) continue;             // מקטע-קצה = תמרון-היפוך בטרמינל, לא תקלה
+        // מקטע-קצה נבדק גם הוא; הממצא עובר לקטגוריה "תחנה ראשונה / אחרונה" (markEdges)
         const seg = L._geom[i];
         if (!seg || seg.length < 8) continue;
         const turns = maxWindowWinding(seg);
@@ -1033,6 +1060,230 @@
     }
   }
 
+  // ===========================================================================
+  // שלוחה ונסיעה חוזרת — שני גלאים שלא צריכים קו-ייחוס
+  // ---------------------------------------------------------------------------
+  // שלוחה (spur): בין שתי תחנות עוקבות המסלול יוצא לדרך צדדית, חוזר עליה לאותה נקודה
+  // וממשיך בכיוון שבו הגיע, ובקצה השלוחה תחנה שהקו לא עוצר בה (קו 185: מחנה אליקים,
+  // תחנה שירדה מהקו והשלוחה נשארה ב-shape).
+  // נסיעה חוזרת (repeat): מקטע בלי תחנות שנוסע שוב, באותו כיוון, על דרך שהקו כבר עבר בה
+  // — לולאה שכונתית שחוזרת פעם שנייה (קו 90 בצפת) או סיבוב וחצי סביב טבעת (קו 330).
+  // גם המקטע הראשון/האחרון נבדק; markEdges מסמן אותו אחר כך לקטגוריה "תחנה ראשונה / אחרונה".
+  // ===========================================================================
+  const TRACE_STEP_KM = 0.015;   // דגימת ה-shape כל 15 מ'
+  const SPUR_MIN_KM = 0.4;       // שלוחה: לפחות 400 מ' הלוך-חזור
+  const SPUR_FOLD_KM = 0.04;     // הדרך חזרה עד 40 מ' מהדרך הלוך (כביש דו-מסלולי)
+  const SPUR_STOP_KM = 0.06;     // תחנה "בקצה השלוחה": עד 60 מ' מהחלק הרחוק שלה
+  const REPEAT_MIN_KM = 0.2;     // נסיעה חוזרת: לפחות 200 מ' על דרך שכבר נסעו בה
+  const REPEAT_NEAR_KM = 0.025;  // "אותה דרך": עד 25 מ'
+  const REPEAT_GAP_KM = 0.25;    // ולא החלק הסמוך לאורך המסלול (פנייה, כיכר)
+  const RING_MIN_KM = 0.3;       // סיבוב סגור: המסלול חוזר לנקודה שעבר בה אחרי 300 מ' לפחות
+  const SIBLING_MIN_KM = 0.3;    // חלופה אחרת של אותו קו מחברת את אותן תחנות קצר יותר ב-300 מ' לפחות…
+  const SIBLING_RATIO = 1.35;    // …ופי 1.35 לפחות
+  // מסופים, תחנות מרכזיות ותחנות רכבת: תנועה פנימית במתחם, לא שלוחה מיותרת
+  const RING_TURN = 5.6;                // ~320°: סיבוב סגור
+  const TERMINAL_NAME = /מסוף|מרכזית|רכבת|רציף|חניון|התרעננות/;
+  function traceLine(L, from, to) {
+    // נקודות לאורך ה-shape בין המרחקים from..to (ק"מ), עם כיוון נסיעה בכל נקודה
+    const sh = L.shape, cum = L._cum, pts = [];
+    let i = 0;
+    for (let a = Math.max(0, from); a <= Math.min(cum[cum.length - 1], to); a += TRACE_STEP_KM) {
+      while (i < cum.length - 2 && cum[i + 1] < a) i++;
+      const len = cum[i + 1] - cum[i], t = len > 0 ? Math.max(0, Math.min(1, (a - cum[i]) / len)) : 0;
+      pts.push({ lat: sh[i][0] + t * (sh[i + 1][0] - sh[i][0]), lng: sh[i][1] + t * (sh[i + 1][1] - sh[i][1]), along: a });
+    }
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[Math.max(0, k - 1)], q = pts[Math.min(pts.length - 1, k + 1)];
+      pts[k].brg = Math.atan2((q.lng - p.lng) * Math.cos(p.lat * Math.PI / 180), q.lat - p.lat);
+    }
+    return pts;
+  }
+  const angDiff = (a, b) => { let d = Math.abs(a - b) % (2 * Math.PI); return d > Math.PI ? 2 * Math.PI - d : d; };
+  function gridOf(pts, cellKm) {
+    const g = new Map(), cy = cellKm / 110.574, cx = cellKm / (111.32 * Math.cos(pts[0].lat * Math.PI / 180));
+    const key = (lat, lng) => Math.floor(lat / cy) + "," + Math.floor(lng / cx);
+    pts.forEach((p, k) => { const kk = key(p.lat, p.lng); let a = g.get(kk); if (!a) { a = []; g.set(kk, a); } a.push(k); });
+    return (p, fn) => {
+      const y = Math.floor(p.lat / cy), x = Math.floor(p.lng / cx);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const a = g.get((y + dy) + "," + (x + dx)); if (a) for (const k of a) fn(k);
+      }
+    };
+  }
+  function detectSpursAndRepeats(lines, allStops) {
+    // תחנות בגריד — לזיהוי תחנה בקצה שלוחה (כל התחנות בקובץ, לא רק של הקווים שנסרקו)
+    const stopPts = (allStops && allStops.length ? allStops : (() => {
+      const m = new Map(); for (const L of lines) for (const s of L.stops) m.set(s.id, s); return [...m.values()];
+    })()).filter((s) => isFinite(s.lat) && isFinite(s.lng));
+    if (!stopPts.length) return;
+    const nearStops = gridOf(stopPts, SPUR_STOP_KM);
+    // חלופות של אותו קו (מספר + מפעיל) לפי זוג תחנות עוקבות — להשוואת אורך בין חלופות
+    const sib = new Map();
+    for (const O of lines) {
+      if (!O._snap) continue;
+      for (let i = 0; i + 1 < O.stops.length; i++) {
+        const a = O._snap[i], b = O._snap[i + 1];
+        if (!a || !b || !a.gtfs || !b.gtfs || !(b.along > a.along)) continue;   // רק תחנות שמוקמו לפי GTFS
+        const k = O.number + "|" + O.operator + "|" + O.stops[i].id + "|" + O.stops[i + 1].id;
+        let e = sib.get(k); if (!e) { e = []; sib.set(k, e); } e.push({ O, km: b.along - a.along });
+      }
+    }
+    // התחנות של כל החלופות של הקו באותו כיוון (מק"ט-כיוון מתוך route_desc): שלוחה לתחנה שחלופה אחרת עוצרת בה היא תכנון
+    const dirKey = (O) => { const m = /^(\d+-\d+)-/.exec(O._desc || ""); return m ? m[1] : null; };
+    const lineStops = new Map();
+    for (const O of lines) {
+      const k = dirKey(O); if (!k) continue;
+      let st = lineStops.get(k); if (!st) { st = new Set(); lineStops.set(k, st); }
+      for (const s of O.stops) st.add(s.id);
+    }
+    // תחנות שקו כלשהו בקובץ עוצר בהן
+    const servedAny = new Set();
+    for (const O of lines) for (const s of O.stops) servedAny.add(s.id);
+    const brgOf = (p, q) => Math.atan2((q.lng - p.lng) * Math.cos(p.lat * Math.PI / 180), q.lat - p.lat);
+    for (const L of lines) {
+      if (!L._geom || !L._snap || !L._cum) continue;
+      const own = (dirKey(L) && lineStops.get(dirKey(L))) || new Set(L.stops.map((s) => s.id));
+      let added = false, whole = null, near = null;
+      for (let i = 0; i < L.stops.length - 1; i++) {          // כולל מקטעי קצה (קטגוריה נפרדת)
+        const A = L._snap[i], B = L._snap[i + 1];
+        // רק כששתי התחנות מוקמו לפי GTFS: בלי זה (למשל shape של חלופה אחרת) הגבולות לא אמינים
+        if (!A || !B || !A.gtfs || !B.gtfs || !(B.along > A.along)) continue;
+        const segKm = B.along - A.along, crowKm = haversine(L.stops[i], L.stops[i + 1]);
+        if (segKm - crowKm < Math.min(SPUR_MIN_KM, REPEAT_MIN_KM)) continue;
+        if (L.issues.some((x) => x.segIdx && x.segIdx[0] === i && x.type !== "detour")) continue;
+        const pts = traceLine(L, A.along, B.along);
+        if (pts.length < 10) continue;
+        let found = null;
+        // --- שלוחה: נקודה שהמסלול חוזר אליה בכיוון ההפוך, ברצף מתקפל ---
+        if (segKm - crowKm >= SPUR_MIN_KM) {
+          const look = gridOf(pts, SPUR_FOLD_KM);
+          const match = pts.map((p, k) => {
+            let best = -1;
+            look(p, (j) => {
+              if (j <= k + 2) return;
+              if (haversine(p, pts[j]) > SPUR_FOLD_KM || angDiff(p.brg, pts[j].brg) < 2.4) return;
+              if (best < 0 || j < best) best = j;
+            });
+            return best;
+          });
+          for (let k = 0; k < pts.length; k++) {
+            if (match[k] < 0) continue;
+            let e = k; while (e + 1 < pts.length && match[e + 1] >= 0 && match[e + 1] <= match[e] + 2 && e + 1 < match[e + 1]) e++;
+            const s0 = k, s1 = match[k], foldKm = pts[s1].along - pts[s0].along;
+            k = e;
+            if (foldKm < SPUR_MIN_KM) continue;
+            // ממשיכים בכיוון שבו נכנסו לשלוחה (לא פרסה שהופכת את כיוון הנסיעה)
+            const bIn = pts[Math.max(0, s0 - 3)], bIn2 = pts[s0];
+            const bOut = pts[s1], bOut2 = pts[Math.min(pts.length - 1, s1 + 3)];
+            if (s0 >= 3 && s1 + 3 < pts.length) {
+              const inB = Math.atan2((bIn2.lng - bIn.lng) * Math.cos(bIn.lat * Math.PI / 180), bIn2.lat - bIn.lat);
+              const outB = Math.atan2((bOut2.lng - bOut.lng) * Math.cos(bOut.lat * Math.PI / 180), bOut2.lat - bOut.lat);
+              if (angDiff(inB, outB) > Math.PI / 3) continue;
+            }
+            // שלוחה שמתחילה ונגמרת בתחנות עצמן והקו חוזר בה על עקבותיו — הקו מסתובב שם (פרסה דרך התחנה הזרה)
+            let turnaround = false;
+            if (s0 < 3 || s1 + 3 >= pts.length) {
+              const a = traceLine(L, pts[s0].along - 0.045, pts[s0].along), b = traceLine(L, pts[s1].along, pts[s1].along + 0.045);
+              turnaround = a.length >= 2 && b.length >= 2 && angDiff(brgOf(a[0], a[a.length - 1]), brgOf(b[0], b[b.length - 1])) > Math.PI / 3;
+            }
+            // תחנה שהקו לא עוצר בה, בקצה השלוחה (ליד הנקודה הרחוקה ביותר)
+            let far = 0, fj = s0; for (let j = s0; j <= s1; j++) { const d = haversine(pts[s0], pts[j]); if (d > far) { far = d; fj = j; } }
+            let apex = null;
+            nearStops(pts[fj], (si) => { const st = stopPts[si]; if (!own.has(st.id) && haversine(st, pts[fj]) <= SPUR_STOP_KM && (!apex || haversine(st, pts[fj]) < haversine(apex, pts[fj]))) apex = st; });
+            if (!apex) continue;
+            found = { type: "spur", km: foldKm, apex, from: pts[s0].along, to: pts[s1].along, turnaround, apexServed: servedAny.has(apex.id), terminalApex: TERMINAL_NAME.test(apex.name) };
+            break;
+          }
+        }
+        // --- נסיעה חוזרת: נקודות במקטע שהמסלול כבר עבר בהן קודם, באותו כיוון ---
+        if (!found) {
+          if (!whole) { whole = traceLine(L, 0, L._cum[L._cum.length - 1]); near = gridOf(whole, REPEAT_NEAR_KM); }
+          let rep = 0, first = null, last = null;
+          for (const p of pts) {
+            let hit = false;
+            near(p, (j) => {
+              const q = whole[j];
+              // רק חזרה בתוך המקטע עצמו (בלי תחנה בין שני המעברים); חזרה לכביש אחרי סיבוב שמשרת תחנות היא תכנון, לא תקלה
+              if (hit || q.along > p.along - REPEAT_GAP_KM || q.along < A.along - 0.05) return;
+              if (haversine(p, q) <= REPEAT_NEAR_KM && angDiff(p.brg, q.brg) < Math.PI / 6) hit = true;
+            });
+            if (hit) { rep += TRACE_STEP_KM; if (first == null) first = p.along; last = p.along; }
+          }
+          if (rep >= REPEAT_MIN_KM) found = { type: "repeat", km: rep, from: first, to: last };
+        }
+        // --- סיבוב סגור: המסלול חוזר לנקודה שכבר עבר בה במקטע וממשיך באותו כיוון שבו נכנס ---
+        if (!found) {
+          const look = gridOf(pts, REPEAT_NEAR_KM);
+          let best = null;
+          for (let k = 3; k + 3 < pts.length; k++) {
+            let j0 = -1;
+            look(pts[k], (j) => {
+              if (j < 3 || pts[k].along - pts[j].along < RING_MIN_KM || (j0 >= 0 && j >= j0)) return;
+              if (haversine(pts[k], pts[j]) <= REPEAT_NEAR_KM && angDiff(pts[k].brg, pts[j].brg) < Math.PI / 4) j0 = j;
+            });
+            if (j0 < 0) continue;
+            const inB = brgOf(pts[j0 - 3], pts[j0]), outB = brgOf(pts[k], pts[k + 3]);
+            if (angDiff(inB, outB) > Math.PI / 3) continue;
+            // סיבוב שלם (360°), לא רמפת תלתן (270°) שחוצה את עצמה בגשר
+            let turn = 0;
+            for (let m = j0 + 1; m <= k; m++) { let d = pts[m].brg - pts[m - 1].brg; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; turn += d; }
+            if (Math.abs(turn) < RING_TURN) continue;
+            const km = pts[k].along - pts[j0].along;
+            if (!best || km > best.km) best = { type: "repeat", ring: true, km, from: pts[j0].along, to: pts[k].along,
+              ringIn: [pts[j0].lat, pts[j0].lng, Math.round((inB * 180 / Math.PI + 360) % 360)], ringOut: [pts[k].lat, pts[k].lng, Math.round((outB * 180 / Math.PI + 360) % 360)] };
+          }
+          if (best) found = best;
+        }
+        // --- חלופה אחרת של אותו קו מחברת את אותן שתי תחנות עוקבות בדרך קצרה בהרבה ---
+        if (!found) {
+          const alts = (sib.get(L.number + "|" + L.operator + "|" + L.stops[i].id + "|" + L.stops[i + 1].id) || []).filter((x) => x.O !== L);
+          const m = alts.reduce((b, x) => (!b || x.km < b.km ? x : b), null);
+          if (m && segKm - m.km >= SIBLING_MIN_KM && segKm >= SIBLING_RATIO * m.km) found = { type: "sibling", km: segKm - m.km, refKm: m.km, ref: m.O };
+        }
+        if (!found) continue;
+        const where = (km) => { const q = traceLine(L, km, km); return q.length ? [+q[0].lat.toFixed(5), +q[0].lng.toFixed(5)] : null; };
+        const ex = L.issues.findIndex((x) => x.segIdx && x.segIdx[0] === i);
+        const prior = ex >= 0 ? L.issues.splice(ex, 1)[0] : null;
+        if (L.segments[i]) L.segments[i].flags.detour = true;
+        const from = L.stops[i], to = L.stops[i + 1];
+        const issueType = found.type === "sibling" ? "detour" : found.type;
+        L.issues.push({
+          type: issueType, km: found.km, from, to, segIdx: [i], longKm: segKm,
+          apex: found.apex ? { id: found.apex.id, name: found.apex.name, lat: found.apex.lat, lng: found.apex.lng } : null,
+          // איפה במקטע (ק"מ מתחילתו ונקודות) — במקטע ארוך הלולאה/השלוחה היא חלק קטן ממנו
+          loop: found.from != null ? { fromKm: +(found.from - A.along).toFixed(3), toKm: +(found.to - A.along).toFixed(3), a: where(found.from), b: where(found.to) } : null,
+          refNumber: found.ref ? found.ref.number : prior ? prior.refNumber : null, refKm: found.ref ? found.refKm : prior ? prior.refKm : null,
+          refSegIdx: prior ? prior.refSegIdx : null, refGeom: found.ref ? null : prior ? prior.refGeom : null, refColor: prior ? prior.refColor : null,
+          severity: sevDetour(found.km),
+          diag: {
+            kind: found.type, lineNumber: L.number, lineName: L.name, fromName: from.name, toName: to.name,
+            lineRoadKm: segKm, crowKm, excessKm: found.km, apexName: found.apex ? found.apex.name : null, turnaround: !!found.turnaround,
+            apexServed: !!found.apexServed, ring: !!found.ring, ringIn: found.ringIn || null, ringOut: found.ringOut || null, ringVerified: null,
+            refNumber: found.ref ? found.ref.number : prior ? prior.refNumber : null, refRoadKm: found.ref ? found.refKm : prior ? prior.refKm : null,
+            refName: found.ref ? found.ref.name : null,
+            gtfsKm: gtfsSpanKm(L, i, i + 1), stopsBetween: 0,
+          },
+        });
+        added = true;
+      }
+      if (added) finalizeLine(L);
+    }
+  }
+
+  // ממצא במקטע הראשון/האחרון, או ליד מסוף/תחנה מרכזית/רכבת: קטגוריה נפרדת "תחנה ראשונה / אחרונה"
+  // (יציאה ממסוף, סיבוב בקצה) — מוצג בנפרד ובעדיפות נמוכה, לא נספר בכותרת
+  function markEdges(lines) {
+    for (const L of lines) {
+      const last = L.stops.length - 2;
+      for (const it of L.issues || []) {
+        const i = it.segIdx ? it.segIdx[0] : -1;
+        const named = (it.from && TERMINAL_NAME.test(it.from.name || "")) || (it.to && TERMINAL_NAME.test(it.to.name || "")) || (it.apex && TERMINAL_NAME.test(it.apex.name || ""));
+        it.edge = i === 0 || i === last || !!named;
+        if (it.diag) it.diag.edge = it.edge;
+      }
+    }
+  }
+
   // לאחר הצמדה-לכביש (כשגאומטריה נשמרה על L._geom) — מדידה מדויקת לפי כביש.
   function applyRoadDistances(city) {
     if (!city) return city;
@@ -1049,6 +1300,8 @@
     }
     detectCrossRef(city.lines); // גלאי מאוחד — הצלבה בין קווים (יחסי, ללא ספים אבסולוטיים)
     detectSelfLoops(city.lines); // גלאי לולאה-עצמית — סיבוב מיותר בכיכר (משלים, על ה-_geom)
+    detectSpursAndRepeats(city.lines, city._allStops); // שלוחה לתחנה זרה; נסיעה חוזרת באותו כיוון
+    markEdges(city.lines);
     return summarize(city);
   }
 
@@ -1060,6 +1313,7 @@
     haversine,
     analyzeCity,
     applyRoadDistances,
+    snapStopsToShape,
     addCity: function (name, obj) {
       CITIES[name] = obj;
       if (!window.KavBugData.cityNames.includes(name)) window.KavBugData.cityNames.push(name);
