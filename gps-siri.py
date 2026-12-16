@@ -11,7 +11,7 @@
 import sys, json, brotli, urllib.request, datetime, os, collections
 from multiprocessing import Pool
 B="https://openbus-stride-public.s3.eu-west-1.amazonaws.com/stride-siri-requester"
-day=sys.argv[1]; out=sys.argv[2]; K=int(sys.argv[3]) if len(sys.argv)>3 else 6
+day=sys.argv[1]; out=sys.argv[2]; K=max(1,int(sys.argv[3])) if len(sys.argv)>3 else 6
 Y,M,D=day.split('-')
 def get(hm):
     h,m=hm
@@ -50,7 +50,9 @@ if __name__=='__main__':
     nl=0
     for line,rs in byline.items():
         rs.sort()
-        pick=[rs[round(i*(len(rs)-1)/(K-1))] for i in range(K)] if len(rs)>K else rs
+        if len(rs)<=K: pick=rs
+        elif K==1: pick=[rs[len(rs)//2]]
+        else: pick=[rs[round(i*(len(rs)-1)/(K-1))] for i in range(K)]
         pick=list({r[1]:r for r in pick}.values())
         fn=os.path.join(out,line+'.json')
         cur=json.load(open(fn)) if os.path.exists(fn) else []

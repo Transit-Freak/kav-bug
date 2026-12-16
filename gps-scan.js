@@ -196,7 +196,8 @@ function loadLines() {
   readTables({ "stop_times.txt": { onLine: rowHandler((f, ix) => {
     const t = f[ix.trip_id]; if (!wanted.has(t)) return;
     let a = tripStops.get(t); if (!a) { a = []; tripStops.set(t, a); }
-    a.push([+f[ix.stop_sequence], f[ix.stop_id]]);
+    const dm = ix.shape_dist_traveled != null ? f[ix.shape_dist_traveled] : "";
+    a.push([+f[ix.stop_sequence], f[ix.stop_id], dm === "" || dm == null || !isFinite(+dm) ? null : +dm]);
   }) } });
   const best = new Map(); // rid -> trip עם הכי הרבה תחנות
   for (const [t, a] of tripStops) { const rid = wanted.get(t), cur = best.get(rid); if (!cur || tripStops.get(cur).length < a.length) best.set(rid, t); }
@@ -211,7 +212,7 @@ function loadLines() {
   for (const [rid, t] of best) {
     const info = routes.get(rid), raw = shapeRaw.get(tripShape.get(t)); if (!raw || raw.length < 2) continue;
     raw.sort((a, b) => a[0] - b[0]);
-    const st = tripStops.get(t).sort((a, b) => a[0] - b[0]).map((r) => ({ id: r[1], ...stops.get(r[1]) })).filter((s) => s.lat != null);
+    const st = tripStops.get(t).sort((a, b) => a[0] - b[0]).map((r) => ({ id: r[1], ...stops.get(r[1]), distM: r[2] })).filter((s) => s.lat != null);
     if (st.length < 3) continue;
     lines.push({ rid, number: info.number, operator: agencies.get(info.agencyId) || "", name: info.name, rd: info.desc,
       ambiguousShape: routeShapes.get(rid).size > 1, stops: st, shape: raw.map((r) => r5([r[1], r[2]])), tripsDay: tripsPerRoute.get(rid) || 0 });
@@ -219,25 +220,92 @@ function loadLines() {
   return lines;
 }
 
-// חלוקת ה-shape למקטעים בין תחנות עוקבות (התאמה מונוטונית לאורך ה-shape)
-function sections(line) {
-  const sh = line.shape, idx = []; let from = 0;
+// מיקום כל תחנה על ה-shape (מטרים מתחילתו). קודם לפי shape_dist_traveled של משרד התחבורה,
+// אם הוא סביר (עולה, לא קצר מהקו האווירי, ויש מעבר של ה-shape ליד התחנה במקום הזה); אחרת
+// היטל על ה-shape, במעבר הקרוב למיקום המשוער בין התחנות השכנות. כך תחנה שה-shape עובר
+// לידה פעמיים (מחלף, פרסה, כביש דו-מסלולי) נקשרת למעבר הנכון — קו 185 באליקים. כמו
+// snapStopsToShape ב-data.js (הקובץ הזה רץ לבד בצינור, בלי data.js).
+const PASS_M = 60, FAR_M = 120;
+function placeStops(stops, sh, cum) {
+  const n = sh.length, total = cum[n - 1];
+  const segAt = (m) => { let lo = 0, hi = n - 1; while (lo < hi - 1) { const k = (lo + hi) >> 1; if (cum[k] <= m) lo = k; else hi = k; } return lo; };
+  const passes = (st, i0, i1) => {
+    const p = [st.lat, st.lng], list = []; let run = null, best = null;
+    for (let i = Math.max(0, i0); i < Math.min(n - 1, i1); i++) {
+      const P = xy(p, p[0]), A = xy(sh[i], p[0]), B = xy(sh[i + 1], p[0]);
+      const dx = B[0] - A[0], dy = B[1] - A[1], L2 = dx * dx + dy * dy;
+      let t = L2 ? ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+      const c = { s: cum[i] + t * (cum[i + 1] - cum[i]), d: Math.hypot(P[0] - A[0] - t * dx, P[1] - A[1] - t * dy) };
+      if (!best || c.d < best.d) best = c;
+      if (c.d <= PASS_M) { if (run) { if (c.d < run.d) run = list[list.length - 1] = c; } else { run = c; list.push(c); } } else run = null;
+    }
+    return { list, best };
+  };
+  const crow = (a, b) => hav([a.lat, a.lng], [b.lat, b.lng]);
+  const lastD = stops.length ? stops[stops.length - 1].distM : null;
+  let scale = 1;
+  if (lastD > 0 && total / lastD > 0.97 && total / lastD < 1.03) scale = total / lastD;
+  const pos = new Array(stops.length).fill(null);
+  let prev = -1;
+  for (let k = 0; k < stops.length; k++) {
+    const dm = stops[k].distM; if (dm == null) continue;
+    const step = prev >= 0 ? (dm - stops[prev].distM) * scale : dm * scale;
+    if (prev >= 0 && (step < 0 || step < crow(stops[prev], stops[k]) * 0.9 - 30)) continue;
+    const e = prev >= 0 ? pos[prev] + step : step, tol = 150 + 0.02 * step;
+    const r = passes(stops[k], segAt(Math.max(0, e - tol)), segAt(Math.min(total, e + tol)) + 1);
+    let b = null;
+    for (const p of r.list) if (Math.abs(p.s - e) <= tol && (!b || Math.abs(p.s - e) < Math.abs(b.s - e))) b = p;
+    if (!b && r.best && r.best.d <= FAR_M && Math.abs(r.best.s - e) <= tol) b = r.best;
+    if (!b || (prev >= 0 && b.s < pos[prev])) continue;
+    pos[k] = b.s; prev = k;
+  }
+  let last = 0;
+  for (let k = 0; k < stops.length; k++) {
+    if (pos[k] != null) { last = pos[k]; continue; }
+    let nx = k + 1; while (nx < stops.length && pos[nx] == null) nx++;
+    const hi = nx < stops.length ? pos[nx] : total;
+    const a = k > 0 ? crow(stops[k - 1], stops[k]) : 0;
+    let e = last + a;
+    if (k > 0 && nx < stops.length) { let b = 0; for (let j = k; j < nx; j++) b += crow(stops[j], stops[j + 1]); e = last + (hi - last) * (a + b > 0 ? a / (a + b) : 0.5); }
+    const r = passes(stops[k], segAt(last), segAt(hi) + 1);
+    let b = null;
+    for (const p of r.list) if (p.s >= last && p.s <= hi && (!b || Math.abs(p.s - e) < Math.abs(b.s - e))) b = p;
+    if (!b && r.best && r.best.s >= last && r.best.s <= hi) b = r.best;
+    pos[k] = last = b ? b.s : last;
+  }
+  return pos;
+}
+// השיטה הקודמת (קודקוד קרוב, gps-v4) — רק כדי לשמור את המטמון של קווים שגבולות המקטעים שלהם לא זזו
+function legacyBounds(line, cum) {
+  const sh = line.shape, out = []; let from = 0;
   for (const s of line.stops) {
     let bi = from, bd = Infinity;
     for (let i = from; i < sh.length; i++) { const d = hav([s.lat, s.lng], sh[i]); if (d < bd) { bd = d; bi = i; } if (d > bd + 3000 && bd < 200) break; }
-    idx.push(bi); from = bi;
+    out.push(cum[bi]); from = bi;
   }
+  return out;
+}
+// חלוקת ה-shape למקטעים בין תחנות עוקבות
+function sections(line) {
+  const sh = line.shape;
   const cum = [0];
   for (let i = 1; i < sh.length; i++) cum.push(cum[i - 1] + hav(sh[i - 1], sh[i]));
+  const pos = placeStops(line.stops, sh, cum);
   const secs = [];
-  for (let k = 1; k < idx.length; k++) {
-    const poly = sh.slice(idx[k - 1], idx[k] + 1);
-    const sec = poly.length >= 2 ? poly : [[line.stops[k - 1].lat, line.stops[k - 1].lng], [line.stops[k].lat, line.stops[k].lng]];
-    // a,b: מטרים מתחילת ה-shape. מקטע שהתחנות שלו נפלו על אותה נקודה (a=b) לא נבדק.
-    sec.a = cum[idx[k - 1]]; sec.b = cum[idx[k]];
-    secs.push(sec);
-  }
   secs.shape = sh; secs.cum = cum;
+  for (let k = 1; k < pos.length; k++) {
+    const a = pos[k - 1], b = Math.max(pos[k - 1], pos[k]);
+    const poly = [shapeAt(secs, a)];
+    for (let i = 0; i < sh.length; i++) if (cum[i] > a && cum[i] < b) poly.push(sh[i]);
+    poly.push(shapeAt(secs, b));
+    // a,b: מטרים מתחילת ה-shape. מקטע שהתחנות שלו נפלו על אותה נקודה (a=b) לא נבדק.
+    poly.a = a; poly.b = b;
+    secs.push(poly);
+  }
+  // גבולות המקטעים כמעט לא זזו לעומת gps-v4 (עד 200 מ': הקודקוד הקרוב מול ההיטל בכביש ישר עם קודקודים דלילים)
+  // — המטמון הקיים עדיין תקף. תזוזה גדולה יותר = התחנה הוצמדה קודם למעבר הלא נכון, והמטמון נבנה מחדש.
+  const old = legacyBounds(line, cum);
+  secs.legacy = pos.every((p, k) => Math.abs(p - old[k]) <= 200);
   return secs;
 }
 
@@ -404,6 +472,51 @@ async function fetchDay(line, date) {
   return out;
 }
 
+// ---------------------------------------------------------------- OSRM
+// יש בכלל דרך קצרה יותר בין שתי התחנות, ומה אורך הדרך שעוברת בנקודות ה-GPS. OSRM_URL — השרת
+// המקומי של הצינור; בלעדיו שרת ההדגמה הציבורי, לאט ובתקרת בקשות. התשובות נשמרות במטמון.
+const GPS_SHORTER = 0.2;          // הדרך הקצרה בין התחנות קצרה לפחות ב-20% מהמקטע המתוכנן
+const GPS_MIN_DAYS = 7;           // פחות משבוע של הימנעות — מוקדם לקבוע, לא מוצג
+const GPS_SKIP_STOPS = "דילוג על תחנות";
+function bearingAt(poly, k) {
+  const p = poly[Math.max(0, Math.min(poly.length - 2, k === 0 ? 0 : k - 1))], q = poly[Math.min(poly.length - 1, (k === 0 ? 0 : k - 1) + 1)];
+  return Math.round((Math.atan2((q[1] - p[1]) * Math.cos(T(p[0])), q[0] - p[0]) * 180 / Math.PI + 360) % 360);
+}
+function thinPts(pts, minM, max) {
+  const out = []; let last = null;
+  for (const p of pts) if (!last || hav(last, p) >= minM) { out.push(p); last = p; }
+  if (out.length <= max) return out;
+  const step = out.length / max; return Array.from({ length: max }, (_, i) => out[Math.floor(i * step)]);
+}
+function gpsOsrm() {
+  const base = (env.OSRM_URL || "https://router.project-osrm.org").replace(/\/$/, ""), local = !!env.OSRM_URL;
+  const max = +(env.GPS_OSRM_MAX || (local ? 5000 : 150));
+  // תקציב זמן לשלב הזה (השרת הציבורי איטי): אחריו בלי בקשות חדשות — הממצאים נשארים בביטחון נמוך
+  const deadline = Date.now() + +(env.GPS_OSRM_MIN || (local ? 15 : 8)) * 60000;
+  const file = path.join(cacheDir, "_osrm.json");
+  let cache = {}; try { cache = JSON.parse(fs.readFileSync(file, "utf8")); } catch (_e) { /* חדש */ }
+  const used = new Set(); let n = 0;
+  return {
+    async route(pts, bearings) {
+      const coords = pts.map((p) => (+p[1]).toFixed(5) + "," + (+p[0]).toFixed(5)).join(";");
+      const q = bearings ? `bearings=${bearings.map((b) => b + ",30").join(";")}&radiuses=50;50` : `radiuses=${pts.map(() => 60).join(";")}`;
+      const key = coords + "?" + q;
+      used.add(key);
+      if (key in cache) return cache[key];
+      if (n >= max || Date.now() > deadline) return null;
+      n++;
+      if (!local) await sleep(1100);
+      let j = null;
+      try { const r = await fetch(`${base}/route/v1/driving/${coords}?${q}&overview=full&geometries=geojson`, { headers: { "user-agent": "kavbug" }, signal: AbortSignal.timeout(20000) }); j = await r.json(); } catch (_e) { j = null; }
+      const rt = j && j.code === "Ok" && j.routes && j.routes[0];
+      const out = rt ? { m: Math.round(rt.distance), route: rt.geometry.coordinates.map((c) => [c[1], c[0]]) } : null;
+      if (j && ["Ok", "NoRoute", "NoSegment"].includes(j.code)) cache[key] = out;   // כשל רשת לא נשמר
+      return out;
+    },
+    save() { const keep = {}; for (const k of used) if (k in cache) keep[k] = cache[k]; if (Object.keys(keep).length) fs.writeFileSync(file, JSON.stringify(keep)); },
+  };
+}
+
 // ---------------------------------------------------------------- מטמון
 const cacheFile = (rid) => path.join(cacheDir, String(rid).replace(/[^\w-]/g, "_") + ".json");
 function loadCache(line, sig) {
@@ -529,7 +642,7 @@ function analyzeLine(line, secs, cache) {
   console.error("  קווי אוטובוס עם shape:", lines.length);
   const byRid = new Map(lines.map((l) => [l.rid, l]));
   const secsOf = new Map(), sigOf = new Map();
-  const getSecs = (l) => { if (!secsOf.has(l.rid)) { const s = sections(l); secsOf.set(l.rid, s); sigOf.set(l.rid, hashStr("gps-v4|" + encPoly(l.shape) + "|" + l.stops.map((x) => x.id).join(","))); } return secsOf.get(l.rid); };
+  const getSecs = (l) => { if (!secsOf.has(l.rid)) { const s = sections(l); secsOf.set(l.rid, s); sigOf.set(l.rid, hashStr((s.legacy ? "gps-v4|" : "gps-v5|") + encPoly(l.shape) + "|" + l.stops.map((x) => x.id).join(","))); } return secsOf.get(l.rid); };
 
   // ---- משיכה ----
   let fetched = 0, reqFail = 0, rejected = 0;
@@ -649,36 +762,85 @@ function analyzeLine(line, secs, cache) {
   const fmtD = (d) => d.split("-").reverse().join(".");
   // לא מתפרסם (21.10): ממצא בלי נקודת GPS מחוץ למסלול או בתוך הקטע (רק השערה ממרחק בין שתי נקודות),
   // קו עם שינוי זמני מוכר בתקופה שנבדקה, וקו שהמסלול שלו השתנה באמצע התקופה
-  const excluded = { weak: 0, temp: 0, changed: 0 };
-  const shown = cands.filter((c) => {
+  const excluded = { weak: 0, temp: 0, changed: 0, noShorterRoad: 0, early: 0 };
+  const shown0 = cands.filter((c) => {
     if (c.evidence === "weak") { excluded.weak++; return false; }
     if (tempAlerts(c.l.rd, c.recentFrom, c.lastDate).length) { excluded.temp++; return false; }
     if (routeChanged(c.l.rd, c.recentFrom, c.lastDate)) { excluded.changed++; return false; }
     return true;
   });
-  const issues = shown.map((c) => {
-    const L = c.l, from = L.stops[c.s], to = L.stops[c.e + 1];
+  // יש בכלל דרך קצרה יותר? OSRM בין שתי התחנות, ודרך הכביש שעוברת בנקודות ה-GPS (הקו הירוק הוא
+  // רק נקודות של פעם בדקה מחוברות בקו ישר, לא כביש). בלי תשובה מ-OSRM — נשאר, בביטחון נמוך.
+  const osrm = gpsOsrm();
+  const shown = [];
+  for (const c of shown0) {
+    const a = c.segPoly[0], b = c.segPoly[c.segPoly.length - 1];
+    const opt = await osrm.route([a, b], [bearingAt(c.segPoly, 0), bearingAt(c.segPoly, c.segPoly.length - 1)]);
+    const via = [a].concat(thinPts(c.gpsRoute.slice(1, -1), 300, 8), [b]);
+    const road = c.gpsRoute.length > 2 ? await osrm.route(via, null) : null;
+    // OSRM ארוך מהמקטע = הוא לא יכול לנסוע בדרך של האוטובוס (שער, כביש לתח"צ בלבד) — לא "אין דרך קצרה"
+    c.optM = opt && opt.m <= c.segM ? opt.m : null;
+    // הדרך דרך נקודות ה-GPS (בלי כיוון) נצמדת לפעמים למסלול הנגדי ויוצאת ארוכה מהמקטע — לא אמינה, לא משתמשים בה
+    const roadOk = road && road.m <= 0.95 * c.segM;
+    c.gpsRoadM = roadOk ? road.m : null; c.gpsRoad = roadOk ? road.route : null;
+    if (c.optM != null && c.optM > (1 - GPS_SHORTER) * c.segM) { excluded.noShorterRoad++; continue; }
+    // הדרך בפועל: לפי הכביש שעובר בנקודות ה-GPS; בלעדיו הקו הישר בין הנקודות. לא קצרה מהדרך הקצרה ביותר.
+    c.actualM = Math.max(c.gpsRoadM != null ? c.gpsRoadM : c.gpsM, c.optM || 0);
+    if (c.actualM > 0.95 * c.segM) { excluded.noShorterRoad++; continue; }
+    shown.push(c);
+  }
+  osrm.save();
+  for (const c of shown) {
+    const L = c.l;
     const temps = tempChanges(L.rd).filter((d) => Math.abs(dayDiff(d, c.since)) <= TEMP_WINDOW || (d >= c.firstDate && d <= c.lastDate));
-    const pct = Math.round(c.allShare * 100);
+    const pct = Math.round(c.allShare * 100), saved = Math.round(c.segM - c.actualM);
+    const skippedStops = L.stops.slice(c.s + 1, c.e + 1).map((x) => x.name);
     let verdict = "סיבה לא ידועה", reason;
-    if (c.others.size) { verdict = "כנראה עבודות תשתית"; reason = `גם ${c.others.size > 1 ? "קווים" : "קו"} ${[...c.others].slice(0, 5).join(", ")} ${c.others.size > 1 ? "הפסיקו" : "הפסיק"} לעבור כאן החל מאותם ימים (סביב ${fmtD(c.since)}) — כנראה סגירת כביש או עבודות.`; }
+    if (c.missSpan < GPS_MIN_DAYS) c.early = true;
+    else if (skippedStops.length) {
+      verdict = GPS_SKIP_STOPS;
+      reason = `בחלק שהאוטובוסים לא נוסעים בו יש ${skippedStops.length > 1 ? skippedStops.length + " תחנות" : "תחנה"} של הקו (${skippedStops.slice(0, 4).join(", ")}${skippedStops.length > 4 ? "…" : ""}) — רק ${pct}% מ-${c.ridesChecked} הנסיעות עוברות שם. האוטובוס מדלג על התחנות, לא רק על קטע דרך.`;
+    } else if (c.others.size) { verdict = "כנראה עבודות תשתית"; reason = `גם ${c.others.size > 1 ? "קווים" : "קו"} ${[...c.others].slice(0, 5).join(", ")} ${c.others.size > 1 ? "הפסיקו" : "הפסיק"} לעבור כאן החל מאותם ימים (סביב ${fmtD(c.since)}) — כנראה סגירת כביש או עבודות.`; }
     else if (c.lastDrove && c.drovenBefore >= 3) { verdict = "כנראה עבודות תשתית"; reason = `האוטובוסים עברו כאן עד ${fmtD(c.lastDrove)} והפסיקו מ-${fmtD(c.since)} — כנראה עבודות או סגירה זמנית.`; }
     else if (temps.length) { verdict = "כנראה עבודות תשתית"; reason = `בהיסטוריית הקו יש שינוי זמני שהתבטל (${fmtD(temps[0])}) סביב אותו זמן — כנראה הסטה בגלל עבודות.`; }
     else if (c.missSpan < PERSIST_DAYS) reason = `האוטובוסים לא עוברים כאן כבר ${c.missSpan} ימים — פחות מ-4 שבועות, מוקדם לקבוע שזו טעות קידוד.`;
     else {
       verdict = "חשד לקידוד מיותר";
-      reason = `רק ${pct}% מ-${c.ridesChecked} הנסיעות שנבדקו (${fmtD(c.firstDate)}–${fmtD(c.lastDate)}) עוברות במקטע הזה; השאר נוסעות בדרך קצרה ב-${Math.round(c.segM - c.gpsM)} מ'. ייתכן שהמקטע מקודד במסלול בלי שהאוטובוס באמת נוסע בו.`;
+      reason = `רק ${pct}% מ-${c.ridesChecked} הנסיעות שנבדקו (${fmtD(c.firstDate)}–${fmtD(c.lastDate)}) עוברות במקטע הזה; השאר נוסעות בדרך קצרה ב-${saved} מ'. ייתכן שהמקטע מקודד במסלול בלי שהאוטובוס באמת נוסע בו.`;
     }
+    c.verdict = verdict; c.reason = reason;
+  }
+  // הכרעה אחת לכל מקום: ממצאים של קווים שונים על אותו קטע דרך מקבלים את ההכרעה של הממצא
+  // שבו ההימנעות הכי ארוכה (הראיה החזקה ביותר)
+  for (const c of shown) {
+    if (c.early) continue;
+    const group = shown.filter((o) => !o.early && (o === c || (o.l.stops[o.s].name === c.l.stops[c.s].name && o.l.stops[o.e + 1].name === c.l.stops[c.e + 1].name) ||
+      distToPoly(mid(o.segPoly), c.segPoly) <= NEAR_M * 2 || distToPoly(mid(c.segPoly), o.segPoly) <= NEAR_M * 2));
+    const lead = group.reduce((m, o) => (o.missSpan > m.missSpan || (o.missSpan === m.missSpan && o.ridesChecked > m.ridesChecked) ? o : m), c);
+    if (lead !== c && lead.verdict !== c.verdict && c.verdict !== GPS_SKIP_STOPS && lead.verdict !== GPS_SKIP_STOPS) {
+      c.placeVerdict = { verdict: lead.verdict, reason: `${lead.reason} (אותה הכרעה לכל הקווים באותו מקום — לפי קו ${lead.l.number}.)` };
+    }
+  }
+  for (const c of shown) if (c.placeVerdict) { c.verdict = c.placeVerdict.verdict; c.reason = c.placeVerdict.reason; }
+  // פחות משבוע של הימנעות — מוקדם לקבוע, לא מוצג
+  excluded.early = shown.filter((c) => c.early).length;
+  const issues = shown.filter((c) => !c.early).map((c) => {
+    const L = c.l, from = L.stops[c.s], to = L.stops[c.e + 1];
+    const verdict = c.verdict, reason = c.reason;
     // הקשר: חלק ממסלול הקו סביב המקטע
     const ctx = [].concat(...getSecs(L).slice(Math.max(0, c.s - 2), Math.min(getSecs(L).length, c.e + 3)).map((p, k) => (k ? p.slice(1) : p)));
+    const exM = c.segM - c.actualM;
     return {
       type: "gps", line: L.number, operator: L.operator, dir: L.name, rd: L.rd,
       from: from.name, to: to.name, city: from.city || to.city || "",
       lat: from.lat, lng: from.lng,
-      seg: c.segPoly.map(r5), gpsRoute: c.gpsRoute, lineShape: ctx.map(r5),
-      segKm: +(c.segM / 1000).toFixed(3), gpsKm: +(c.gpsM / 1000).toFixed(3), excessKm: +((c.segM - c.gpsM) / 1000).toFixed(3),
-      tripsDay: L.tripsDay, wasteDayKm: +(((c.segM - c.gpsM) / 1000) * L.tripsDay).toFixed(1),
-      evidenceDays: c.evidenceDays, evidence: c.evidence, confidence: c.evidence === "strong" ? "גבוהה" : "בינונית", ridesChecked: c.ridesChecked, share: +c.allShare.toFixed(2), since: c.since,
+      seg: c.segPoly.map(r5), gpsRoute: c.gpsRoute, gpsRoad: c.gpsRoad ? c.gpsRoad.map(r5) : null, lineShape: ctx.map(r5),
+      segKm: +(c.segM / 1000).toFixed(3), gpsKm: +(c.actualM / 1000).toFixed(3), gpsKmRoad: c.gpsRoadM != null, optKm: c.optM != null ? +(c.optM / 1000).toFixed(3) : null,
+      excessKm: +(exM / 1000).toFixed(3),
+      tripsDay: L.tripsDay, wasteDayKm: +((exM / 1000) * L.tripsDay).toFixed(1),
+      evidenceDays: c.evidenceDays, evidence: c.evidence,
+      confidence: c.optM == null ? "נמוכה" : c.evidence === "strong" ? "גבוהה" : "בינונית",
+      ridesChecked: c.ridesChecked, share: +c.allShare.toFixed(2), since: c.since, missDays: c.missSpan,
       firstDate: c.firstDate, lastDate: c.lastDate, verdict, reason,
     };
   }).sort((a, b) => (a.verdict === b.verdict ? b.wasteDayKm - a.wasteDayKm : a.verdict === "חשד לקידוד מיותר" ? -1 : 1));
@@ -688,7 +850,7 @@ function analyzeLine(line, secs, cache) {
     linesChecked = Math.max(0, ...recent.map(([, v]) => v.lines));
     ridesChecked = recent.reduce((m, [, v]) => m + v.rides, 0);
   }
-  const report = { generatedAt: new Date().toISOString(), today: TODAY, methodVersion: 4, source: SIRI ? "siri" : "stride", excluded, totalLines: allLines.length, ambiguousLines, linesChecked, ridesChecked, requestFailures: reqFail, totalIssues: issues.length,
+  const report = { generatedAt: new Date().toISOString(), today: TODAY, methodVersion: 5, source: SIRI ? "siri" : "stride", excluded, totalLines: allLines.length, ambiguousLines, linesChecked, ridesChecked, requestFailures: reqFail, totalIssues: issues.length,
     byVerdict: issues.reduce((m, i) => ((m[i.verdict] = (m[i.verdict] || 0) + 1), m), {}), issues };
   fs.writeFileSync(outPath, JSON.stringify(report));
   console.error("נכתב:", outPath, "| קווים עם GPS:", linesChecked, "| נסיעות:", ridesChecked, "| ממצאים:", issues.length, JSON.stringify(report.byVerdict), "|", Math.round((Date.now() - t0) / 1000) + "s");

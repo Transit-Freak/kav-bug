@@ -327,8 +327,8 @@ function CountryIssuePanel({ issue, onBack, onClose }) {
   const isGps = issue.type === "gps";
   const busKm = issue.optKm != null ? issue.optKm + (issue.excessKm || 0) : null;
   const dv = dispVerdict(issue);   // גלובלי מ-components.jsx
-  const vc = dv === "חשד לקידוד מיותר" ? "real" : dv === "כנראה עבודות תשתית" ? "doubt" : dv === "אמיתי" ? "real" : dv === "רעש" ? "noise"
-    : dv === "ספק" ? "doubt" : dv === "כיסוי לגיטימי" ? "cover" : dv === MAP_DOUBT ? "mapdbt" : "incomp";
+  const vc = dv === "חשד לקידוד מיותר" ? "real" : dv === "כנראה עבודות תשתית" || dv === "דילוג על תחנות" ? "doubt" : dv === "אמיתי" ? "real" : dv === "רעש" ? "noise"
+    : dv === "ספק" ? "doubt" : dv === "כיסוי לגיטימי" ? "cover" : dv === MAP_DOUBT ? "mapdbt" : dv === EDGE_CAT ? "edge" : "incomp";
   return (
     <aside className="panel">
       <div className="ci-panel">
@@ -375,9 +375,10 @@ function CountryIssuePanel({ issue, onBack, onClose }) {
             : null}
         </div>
         {issue.reason ? <p className="ci-reason">{issue.reason}</p> : null}
+        {issue.edge ? <p className="ci-reason">מקטע ראשון או אחרון בנסיעה, או ליד מסוף — עדיפות נמוכה. ההכרעה במקטע עצמו: {issue.verdict}.</p> : null}
         {isGps && GPS_EVIDENCE[issue.evidence] ? <p className="ci-reason">{GPS_EVIDENCE[issue.evidence]}</p> : null}
         {isGps ? (
-          <p className="ci-hint">המקטע מסומן על המפה: <b style={{ color: "#ef8a17" }}>כתום</b> = המסלול המתוכנן שכמעט לא נוסעים בו · <b style={{ color: "#1f9d57" }}>ירוק</b> = הדרך שבה האוטובוסים נוסעים בפועל (GPS) · <b style={{ color: "#2563eb" }}>כחול</b> = מסלול הקו.{issue.since ? " נצפה מ-" + new Date(issue.since).toLocaleDateString("he-IL") + "." : ""}</p>
+          <p className="ci-hint">המקטע מסומן על המפה: <b style={{ color: "#ef8a17" }}>כתום</b> = המסלול המתוכנן שכמעט לא נוסעים בו · <b style={{ color: "#1f9d57" }}>ירוק</b> = נקודות ה-GPS של האוטובוסים (פעם בדקה; הקו המקווקו מחבר אותן בקו ישר ואינו הכביש), ורציף — הדרך בכביש דרך הנקודות · <b style={{ color: "#2563eb" }}>כחול</b> = מסלול הקו.{issue.since ? " נצפה מ-" + new Date(issue.since).toLocaleDateString("he-IL") + "." : ""}</p>
         ) : isNav ? (
           <p className="ci-hint">המקטע מסומן על המפה: <b style={{ color: "#ef8a17" }}>כתום</b> = מסלול האוטובוס בין שתי התחנות · <b style={{ color: "#1f9d57" }}>ירוק מקווקו</b> = הדרך הקצרה ברכב.</p>
         ) : <p className="ci-hint">המקטע מסומן על המפה: <b style={{ color: "#ef8a17" }}>כתום</b> = החלק המיותר · <b style={{ color: "#1f9d57" }}>ירוק</b> = מסלול-ההשוואה · <b style={{ color: "#2563eb" }}>כחול</b> = מסלול הקו.</p>}
@@ -599,9 +600,16 @@ function KavBug() {
             icon: L.divIcon({ className: "stop-pin", iconSize: [0, 0], iconAnchor: [0, 0], html: `<div class="stop-name fault-stop">${nm}</div>` }) }).addTo(grp);
         });
       }
+      // נקודות ה-GPS (פעם בדקה) — קו מקווקו בין הנקודות, לא כביש. הדרך לפי הכביש (ניווט דרך
+      // הנקודות), אם חושבה — קו רציף.
+      if (issue.gpsRoad && issue.gpsRoad.length > 1) {
+        L.polyline(issue.gpsRoad, { color: ALT, weight: 6, opacity: 0.95, lineCap: "round", lineJoin: "round" })
+          .addTo(grp).bindTooltip(`הדרך בפועל לפי הכביש שעובר בנקודות ה-GPS · ${fmt(issue.gpsKm)} ק"מ`, { className: "seg-tip", sticky: true });
+      }
       if (issue.gpsRoute && issue.gpsRoute.length > 1) {
-        L.polyline(issue.gpsRoute, { color: ALT, weight: 6, opacity: 0.95, lineCap: "round", lineJoin: "round" })
-          .addTo(grp).bindTooltip(`הדרך בפועל לפי GPS · ${fmt(issue.gpsKm)} ק"מ`, { className: "seg-tip", sticky: true });
+        L.polyline(issue.gpsRoute, { color: ALT, weight: 3, opacity: 0.9, dashArray: "4 8" })
+          .addTo(grp).bindTooltip("נקודות GPS (פעם בדקה, מחוברות בקו ישר — לא הכביש עצמו)", { className: "seg-tip", sticky: true });
+        issue.gpsRoute.slice(1, -1).forEach((p) => L.circleMarker(p, { radius: 3.5, color: ALT, fillColor: "#fff", fillOpacity: 1, weight: 2 }).addTo(grp));
       }
       const gfit = (gseg || []).concat(issue.gpsRoute || []);
       if (gfit.length) map.fitBounds(L.latLngBounds(gfit), { padding: [60, 60], maxZoom: 16 });
@@ -668,10 +676,26 @@ function KavBug() {
     }
     // מיקוד בתקלה עצמה (בקשת משתמש): המקטע הבעייתי + קו-ההשוואה — לא כל הקו.
     // הקו המלא עדיין מצויר בכחול; אפשר להתרחק ידנית כדי לראותו.
-    const fit = (seg && seg.length > 1) ? seg.concat(ref && ref.length > 1 ? ref : [])
-      : (shape && shape.length > 1) ? shape : (seg || []).concat(ref || []);
-    if (fit.length) map.fitBounds(L.latLngBounds(fit), { padding: [60, 60], maxZoom: 16 });
-    else if (issue.lat != null) map.setView([issue.lat, issue.lng], 15);
+    // לולאה / שלוחה / סיבוב בתוך מקטע ארוך: ממקדים בלולאה עצמה ומסמנים אותה, לא בכל המקטע
+    const lp = issue.loop;
+    if (lp && lp.a) {
+      const pts = [lp.a].concat(lp.b ? [lp.b] : []);
+      if (seg && seg.length > 1 && lp.toKm != null) {
+        let km = 0;
+        for (let k = 0; k < seg.length; k++) {
+          if (k) km += hav2(seg[k - 1], seg[k]);
+          if (km >= lp.fromKm && km <= lp.toKm) pts.push(seg[k]);
+        }
+      }
+      L.circleMarker(lp.a, { radius: 9, color: "#dc2626", fill: false, weight: 3 })
+        .addTo(grp).bindTooltip(`כאן הלולאה · ${fmt(issue.excessKm)} ק"מ`, { className: "seg-tip" });
+      map.fitBounds(L.latLngBounds(pts).pad(0.3), { padding: [60, 60], maxZoom: 16 });
+    } else {
+      const fit = (seg && seg.length > 1) ? seg.concat(ref && ref.length > 1 ? ref : [])
+        : (shape && shape.length > 1) ? shape : (seg || []).concat(ref || []);
+      if (fit.length) map.fitBounds(L.latLngBounds(fit), { padding: [60, 60], maxZoom: 16 });
+      else if (issue.lat != null) map.setView([issue.lat, issue.lng], 15);
+    }
     // לא מחליפים פאנל — רשימת-הדוח נשארת (גלילה/סינון נשמרים), המפה מתעדכנת.
     setTimeout(() => map.invalidateSize(), 80);
   };
@@ -818,7 +842,7 @@ function KavBug() {
 
     let labelMid = null;
     const wType = line.worst ? line.worst.type : "detour";
-    const orangeLbl = wType === "spur" ? "פרסה מיותרת" : wType === "loop" ? "סטייה קצרה מהנתיב" : "עיקוף מיותר";
+    const orangeLbl = wType === "spur" ? "פרסה מיותרת" : wType === "repeat" ? "נסיעה חוזרת" : wType === "loop" ? "סטייה קצרה מהנתיב" : "עיקוף מיותר";
     // תיאור התמרון (ימינה/שמאלה + מטרים) מתוך גאומטריית המסלול
     const maneuver = describeManeuver(detourPoly);
     const manHtml = maneuver ? `<br><span class="man">↪ ${maneuver}</span>` : "";

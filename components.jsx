@@ -20,7 +20,7 @@ const SEV_LABEL = { high: "חמור", medium: "בינוני", low: "קל", ok: "
 // גרסת האפליקציה — *גרסה אחת ליום*: כל השינויים של אותו יום מתועדים תחת אותו
 // מספר, ומצטברים לאותה רשומת-יומן. (חותם-ה-cache KAVBUG_BUILD ב-index.html הוא
 // ערך נפרד שמוגדל בכל פריסה, כדי שקבצים ישנים לא יישארו ב-cache.)
-const KAVBUG_VERSION = "5.2.2";
+const KAVBUG_VERSION = "5.1";
 
 // קטגוריית-תצוגה נפרדת ל"אמיתי" שה-OSRM סותר: קו-ההשוואה קצר יותר על
 // הנייר, אבל הניווט האובייקטיבי מראה שהמסלול כבר כמעט מיטבי — הפער כנראה
@@ -29,7 +29,9 @@ const KAVBUG_VERSION = "5.2.2";
 // יתערבב עם חשדות-מפה (בקשת משתמש: אותו מקטע הופיע כ"אמיתי" בעשרות קווים).
 // var/function (לא const) — כדי שיחצו גם את סביבות ה-eval של הבדיקות
 var MAP_DOUBT = "חשד שרטוט/מפה";
-function dispVerdict(i) { return (i && i.verdict === "אמיתי" && i.osrmFlag === "worth-review") ? MAP_DOUBT : (i ? i.verdict : ""); }
+// מקטע ראשון/אחרון בנסיעה או ליד מסוף: קטגוריה נפרדת, בעדיפות נמוכה ולא בספירת "אמיתי"
+var EDGE_CAT = "תחנה ראשונה / אחרונה";
+function dispVerdict(i) { return (i && i.edge) ? EDGE_CAT : (i && i.verdict === "אמיתי" && i.osrmFlag === "worth-review") ? MAP_DOUBT : (i ? i.verdict : ""); }
 // "מוצא<->יעד-מק"ט#" (route_long_name) → "מוצא ← יעד" קריא
 function fmtDir(d) {
   if (!d) return "";
@@ -70,7 +72,7 @@ const CHANGELOG = [
     "לכל ממצא מוצג עכשיו גם כיוון-הנסיעה של הקו (🧭 מוצא ← יעד) וגם המזהה המלא של הווריאנט — כיוון, חלופה ומק״ט (אותם מזהים כמו באתר \"הקו בזמן\") — בטבלה ובפאנל, כולל קישור ישיר לדף הקו בהקו בזמן. הנתונים נכנסים לדוח מהסריקה הבאה ואילך (בקשת משתמש).",
   ] },
   { version: "4.8", date: "19.7.2026", items: [
-    "\"קו באג · רכבות\" (השוואת לוח-הזמנים הרשמי מול אתר רכבת ישראל) הופסק. פנינו לרכבת ישראל בבקשה מפורשת לאשר שימוש ב-API הציבורי שלהם לצורך הכלי, והם השיבו בסירוב — הנימוק שניתן הוא הצורך לשמור על יציבותן וזמינותן של המערכות והשירותים המיועדים לכלל ציבור הנוסעים. בהתאם לכך, הופסקה כל שאילתה מול ה-API של רכבת ישראל (אוטומטית וידנית כאחד), וסריקת \"קו באג · רכבות\" הוסרה גם מהעדכון השבועי האוטומטי. דף rail.html מציג כעת הודעה על כך במקום נתונים חיים.",
+    "\"קו באג · רכבות\" (השוואת לוח-הזמנים הרשמי מול אתר רכבת ישראל) הופסק. פנינו לרכבת ישראל בבקשה מפורשת לאשר שימוש ב-API הציבורי שלהם לצורך הכלי, והם השיבו בסירוב — הנימוק שניתן הוא הצורך לשמור על יציבותן וזמינותן של המערכות והשירותים המיועדים לכלל ציבור הנוסעים. בהתאם לכך, הופסקה כל שאילתה מול ה-API של רכבת ישראל (אוטומטית וידנית כאחד), וסריקת \"קו באג · רכבות\" הוסרה גם מהעדכון השבועי האוטומטי.",
   ] },
   { version: "4.7", date: "7.7.2026", items: [
     "נוסתה והוסרה קטגוריית-הכרעה נפרדת (\"חשד עיקוף — רק לפי רכב\", מגרסה 4.6) למקטעים בלי קו-אוטובוס אחר שמוכיח דרך קצרה יותר, שנבדקה מול ניווט-רכב אובייקטיבי בלבד. בבדיקה התברר שגיאומטרית אי-אפשר להבדיל בין עיקוף מיותר אמיתי לבין הסבר לגיטימי (למשל כביש מפוצל שדורש נסיעה לצומת-מעבר כדי להגיע לצד השני של התחנה) — לשניהם אותה חתימה גיאומטרית בדיוק. בלי הוכחת-קו אמיתית זה לא מספיק מדויק כדי להציג כממצא.",
@@ -376,14 +378,14 @@ function TopBar({ query, setQuery, onSelect, cityNames, onUpload, onInfo, onRepo
   return (
     <header className="topbar">
       <div className="brand">
-        <a className="glyph" href="rail.html" aria-label="קו באג רכבות — פערי לוח-זמנים">
+        <span className="glyph" aria-hidden="true">
           <svg viewBox="0 0 140 90" width="22" height="22" aria-hidden="true">
             <line x1="18" y1="64" x2="122" y2="64" stroke="#1f9d57" strokeWidth="9" strokeLinecap="round" />
             <polyline points="18,64 44,18 70,64 96,18 122,64" fill="none" stroke="#ef8a17" strokeWidth="9.5" strokeLinecap="round" strokeLinejoin="round" />
             <circle cx="18" cy="64" r="9" fill="#fff" />
             <circle cx="122" cy="64" r="9" fill="#fff" />
           </svg>
-        </a>
+        </span>
         <div>
           <h1>קו באג</h1>
           <p className="tag">איתור קטעים מיותרים בקווי תחבורה</p>
@@ -548,7 +550,7 @@ const homeHref = () => window.location.pathname + window.location.search;
 // אותו מבנה כמו קישור השיתוף 🔗 (‎#עיקוף/קו~מפעיל~מ~עד‎), שנקרא בטעינה
 const issueHref = (i) => "#עיקוף/" + [i.line, i.operator, i.from, i.to].map(encodeURIComponent).join("~");
 // שתי ההכרעות של בדיקת ה-GPS
-const GPS_CODING = "חשד לקידוד מיותר", GPS_WORKS = "כנראה עבודות תשתית";
+const GPS_CODING = "חשד לקידוד מיותר", GPS_WORKS = "כנראה עבודות תשתית", GPS_SKIP = "דילוג על תחנות";
 function CountryModal({ open, onClose, onPick, initialCity, inline }) {
   const [data, setData] = React.useState(null);
   const [err, setErr] = React.useState(null);
@@ -659,7 +661,9 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
     }
     return out;
   }, [data]);
-  const navCount = React.useMemo(() => allIssues.filter(isNavIssue).length, [allIssues]);
+  // בלי "תחנה ראשונה / אחרונה" — קטגוריה נפרדת שמוצגת בסוף הרשימה
+  const navCount = React.useMemo(() => allIssues.filter((i) => isNavIssue(i) && !i.edge).length, [allIssues]);
+  const linesCount = React.useMemo(() => allIssues.filter((i) => !isNavIssue(i) && !i.edge).length, [allIssues]);
   const isNav = tab === "nav", isGps = tab === "gps";
   const navVerified = data && data.navigationScan && data.navigationScan.status === "completed";
   const gpsIssues = (gpsData && gpsData.issues) || [];
@@ -678,11 +682,11 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
   const shown = cityIssues.filter((i) =>
     (filter === "הכל" || dispVerdict(i) === filter) &&
     (!qn || norm((i.line || "") + " " + (i.operator || "") + " " + (i.from || "") + " " + (i.to || "") + " " + (i.dir || "") + " " + (i.rd || "")).includes(qn))
-  ).sort((a, b) => sort === "excess" ? (b.excessKm - a.excessKm) : ((b.wasteDayKm || 0) - (a.wasteDayKm || 0)));
+  ).sort((a, b) => ((a.edge ? 1 : 0) - (b.edge ? 1 : 0)) || (sort === "excess" ? (b.excessKm - a.excessKm) : ((b.wasteDayKm || 0) - (a.wasteDayKm || 0))));
   const count = (v) => v === "הכל" ? cityIssues.length : cityIssues.filter((i) => dispVerdict(i) === v).length;
   const cityReal = cityIssues.filter((i) => dispVerdict(i) === "אמיתי").length;
   const cityWaste = Math.round(cityIssues.filter((i) => dispVerdict(i) === "אמיתי").reduce((s, i) => s + (i.wasteDayKm || 0), 0));
-  const vClass = (v) => v === GPS_CODING ? "real" : v === GPS_WORKS ? "doubt" : v === "אמיתי" ? "real" : v === "רעש" ? "noise" : v === "ספק" ? "doubt" : v === "כיסוי לגיטימי" ? "cover" : v === MAP_DOUBT ? "mapdbt" : "incomp";
+  const vClass = (v) => v === GPS_CODING ? "real" : v === GPS_WORKS || v === GPS_SKIP ? "doubt" : v === "אמיתי" ? "real" : v === "רעש" ? "noise" : v === "ספק" ? "doubt" : v === "כיסוי לגיטימי" ? "cover" : v === MAP_DOUBT ? "mapdbt" : v === EDGE_CAT ? "edge" : "incomp";
   // מגמה ארצית: משווה את הרשומה האחרונה ב-history.json לזו שלפניה. רק בתצוגת
   // "כל הארץ" (לא כשמסוננים לעיר — history הוא סיכום ארצי בלבד).
   // רשומה פגומה ב-history.json (null או בלי תאריך) לא מפילה את דף הבית — כמו בגרף שליד
@@ -732,7 +736,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
           <>
             <div className="country-tabs" role="tablist" aria-label="סוג הבדיקה">
               <a role="tab" aria-selected={tab === "lines"} className={"country-tab" + (tab === "lines" ? " on" : "")} href={homeHref()} onClick={(e) => { if (plainClick(e)) setTab("lines"); }}>
-                🚌 השוואה לקווים אחרים <span className="chip-n">{allIssues.length - navCount}</span>
+                🚌 השוואה לקווים אחרים <span className="chip-n">{linesCount}</span>
               </a>
               <a role="tab" aria-selected={isNav} className={"country-tab" + (isNav ? " on" : "")} href="#nav" onClick={(e) => { if (plainClick(e)) setTab("nav"); }}>
                 🚗 השוואה לניווט ברכב <span className="chip-n">{navVerified ? navCount : "לא הושלמה"}</span>
@@ -755,7 +759,8 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
             <p className="modal-hint">
               {!navVerified && <><strong>הבדיקה המלאה לא הושלמה. אפס תוצאות אינו אומר שאין בעיות.</strong><br /></>}
               כל מקטע בין שתי תחנות מושווה לדרך הקצרה ברכב, מאותו כביש ובאותו כיוון נסיעה, בלי פרסות ובלי דרכים לא סלולות. לרוב ההבדל נובע מכביש חסום או נתיב תח"צ — לבדיקה.
-              {" · "}{city ? city.name + " · " : ""}<b>{cityIssues.length}</b> מקטעים
+              {" · "}{city ? city.name + " · " : ""}<b>{cityIssues.filter((i) => !i.edge).length}</b> מקטעים
+              {cityIssues.some((i) => i.edge) ? " · ועוד " + cityIssues.filter((i) => i.edge).length + " בתחנה ראשונה / אחרונה" : ""}
               {data.generatedAt ? " · עודכן " + new Date(data.generatedAt).toLocaleDateString("he-IL") : ""}
               {onPick ? " · לחצו על שורה כדי להציג על המפה 🗺️" : ""}
             </p>
@@ -799,7 +804,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
               </p>
             )}
             <div className="country-controls">
-              {(isGps ? [GPS_CODING, GPS_WORKS, "הכל"] : isNav ? [...new Set(issues.map(dispVerdict).filter(Boolean))].concat(["הכל"]) : ["אמיתי", MAP_DOUBT, "כיסוי לגיטימי", "ספק", "לא ניתן להשוואה", "רעש", "הכל"]).map((v) => (
+              {(isGps ? [GPS_CODING, GPS_SKIP, GPS_WORKS, "הכל"] : isNav ? [...new Set(issues.map(dispVerdict).filter((v) => v && v !== EDGE_CAT))].concat([EDGE_CAT, "הכל"]) : ["אמיתי", MAP_DOUBT, "כיסוי לגיטימי", "ספק", "לא ניתן להשוואה", "רעש", EDGE_CAT, "הכל"]).map((v) => (
                 <button key={v} className={"chip chip-" + vClass(v) + (filter === v ? " on" : "")} onClick={() => setFilter(v)}>
                   {v} <span className="chip-n">{count(v)}</span>
                 </button>
@@ -1134,7 +1139,7 @@ function InfoModal({ open, onClose }) {
             <span className="how-dot detour"></span>
             <div>
               <b>4 · השוואה לניווט באוטובוס</b>
-              <p>כל מקטע בין שתי תחנות עוקבות, בכל הקווים, מושווה לדרך הקצרה ביותר באוטובוס לפי מפת OpenStreetMap: מאותו כביש ובאותו כיוון נסיעה, בלי פרסות, בלי דרכים לא סלולות, עם נתיבי תח"צ ובלי כבישים שסגורים לאוטובוסים. מקטע ארוך פי 1.3 לפחות ובעודף של 200 מ' לפחות מופיע בלשונית "השוואה לניווט ברכב" — לבדיקה, כי לפעמים ההסבר הוא כביש חסום שהמפה לא מכירה.</p>
+              <p>כל מקטע בין שתי תחנות עוקבות, בכל הקווים, מושווה לדרך הקצרה ביותר באוטובוס לפי מפת OpenStreetMap: מאותו כביש ובאותו כיוון נסיעה, בלי פרסות, בלי דרכים לא סלולות, עם נתיבי תח"צ ובלי כבישים שסגורים לאוטובוסים. מקטע שארוך מהדרך הקצרה ביותר ב-50 מ' או יותר מופיע בלשונית "השוואה לניווט ברכב" — לבדיקה, כי לפעמים ההסבר הוא כביש חסום שהמפה לא מכירה (כשאף קו לא נוסע בדרך הקצרה, זה כתוב בהסבר). מקטע ראשון או אחרון בנסיעה, או ליד מסוף, מופיע בנפרד תחת "תחנה ראשונה / אחרונה".</p>
             </div>
           </div>
           <div className="how-row">
@@ -1172,6 +1177,7 @@ function InfoModal({ open, onClose }) {
 // בונה את הפרומפט לבוררות — קואורדינטות הקו הנבדק מול כמה קווים אחרים.
 function buildVerdictPrompt(d) {
   const kindHe = d.kind === "spur" ? "פרסה (יציאה וחזרה לאותה נקודה כדי לשרת תחנה)"
+    : d.kind === "repeat" ? "נסיעה חוזרת על דרך שהקו כבר עבר בה"
     : d.kind === "loop" ? "סטייה קצרה מהנתיב הישר"
     : d.kind === "selfloop" ? "לולאת תקיפול-עצמי (הקו מתפתל וחוזר אחורה לאותו אזור)"
     : "עיקוף בין שתי תחנות";
@@ -1536,7 +1542,7 @@ function geoClassify(d) {
 // נסיגה-עצמית כזו, ולכן שער זה גובר על פסילת-הכיוון. מחזיר {verdict} או null.
 // (קו 110: נסיגה 162 מ' בין ת.רכבת מודיעין לקניון עזריאלי, מול קו 217 שעובר ישר.)
 function selfBacktrackLoop(d) {
-  if (!d || d.kind === "selfloop") return null; // לולאה-עצמית מטופלת בנפרד
+  if (!d || d.kind === "selfloop" || d.kind === "spur" || d.kind === "repeat" || d.kind === "sibling") return null; // מטופלות בנפרד
   const lf = geoFeatures(d.lineGeometry);
   if (!isRealLoop(lf)) return null; // נסיגה בלי התאוששות = ארטיפקט-קצה, לא לולאה
   const ref = d.refNumber != null ? `, בעוד קו ${d.refNumber} עובר ישר` : "";
@@ -1546,18 +1552,51 @@ function selfBacktrackLoop(d) {
 // ── גיבוי דטרמיניסטי: אכיפת שערי הברזל לפי הסדר המחייב ──────────────────────
 // שער שמתקיים חותם את ההחלטה מיד. משמש גם כשה-API לא נגיש, וגם כברירת-מחדל
 // כשהמודל מחזיר תשובה לא תקינה. מחזיר {verdict, reason, fallback:true}.
+// אישור מ-GPS: נסיעות הקו בפועל כמעט אף פעם לא עוברות במקטע כמו בתכנון (d.gps — מהמטמון של gps-scan.js,
+// רק בסריקה הארצית). אז המסלול המתוכנן שגוי, בלי קשר לסוג הממצא.
+function gpsVerdict(d) {
+  const g = d && d.gps;
+  if (!g || g.known < 20 || g.days < 7 || g.drove > 0.05 * g.known) return null;
+  return { verdict: "אמיתי", gps: true, reason: `לפי GPS, רק ${g.drove} מתוך ${g.known} נסיעות של הקו עברו בין "${d.fromName}" ל-"${d.toName}" בדרך שבתכנון — האוטובוסים נוסעים בדרך אחרת, כך שהמסלול המתוכנן שגוי.`, fallback: true };
+}
 function fallbackVerdict(d) {
+  const gv = gpsVerdict(d);
+  if (gv) return gv;
   // לולאה-עצמית (סיבוב מיותר): גאומטריה ודאית — הקו מקיף ≥1.15 סיבובים בכיכר.
   // אין קו-ייחוס ואין מה להשוות; ההכרעה "אמיתי" מיידית (לא לפול לשער "אין ייחוס").
   if (d.kind === "selfloop") {
     const ref = d.refNumber != null ? `, בעוד קו ${d.refNumber} עובר אותו ב-${(d.refRoadKm || 0).toFixed(1)} ק"מ` : "";
     return { verdict: "אמיתי", reason: `הקו מקיף ~${d.turns} סיבובים (כיכר/לולאה) בין "${d.fromName}" ל-"${d.toName}"${ref} — סיבוב מיותר, עיקוף אמיתי.`, fallback: true };
   }
-  // שער 0.5 — לולאה גאומטרית ודאית (קדימות על שער כיוון-ההגעה ושער תחנה-קודמת):
-  // נסיגה-עצמית ≥150 מ' היא נסיעה כפולה על אותו כביש — עיקוף אמיתי שאינו תלוי
-  // בכיוון-ההגעה הקודם. (קו 110: לולאה 162 מ' שנפסלה בטעות כ"כיווניות מנוגדת".)
-  const loop = selfBacktrackLoop(d);
-  if (loop) return loop;
+  // שלוחה לתחנה שהקו לא עוצר בה / נסיעה חוזרת על דרך שהקו כבר עבר בה — לפי צורת המסלול עצמו
+  if (d.kind === "spur") {
+    const m = Math.round((d.excessKm || 0) * 1000);
+    // פרסה (נכנסים ויוצאים באותה דרך): "ספק" — אלא אם אף קו בקובץ לא עוצר בתחנה שבקצה
+    if (d.turnaround && d.apexServed) {
+      return { verdict: "ספק", reason: `בין "${d.fromName}" ל-"${d.toName}" הקו מסתובב בשלוחה של ${m} מ' הלוך-חזור, עד התחנה "${d.apexName}" שהוא לא עוצר בה בכיוון הזה (קווים אחרים עוצרים בה). ייתכן שזה המקום הקרוב להסתובב — לבדוק במפה.`, fallback: true };
+    }
+    // אף קו לא עוצר בקצה: "אמיתי" רק אם הניווט (עם כיוון הנסיעה) מצא דרך קצרה יותר מהתחנה לתחנה
+    if (d.turnaround && d.spurVerified) {
+      return { verdict: "אמיתי", reason: `בין "${d.fromName}" ל-"${d.toName}" הקו מסתובב בשלוחה של ${m} מ' הלוך-חזור, עד התחנה "${d.apexName}" שאף קו לא עוצר בה, ובניווט יש דרך קצרה יותר בין התחנות (${d.spurOsrmM} מ' במקום ${Math.round((d.lineRoadKm || 0) * 1000)} מ') — כנראה שארית מתחנה שירדה מהקו.`, fallback: true };
+    }
+    if (d.turnaround) {
+      const nav = d.spurOsrmM != null ? `לפי הניווט זו הדרך הקצרה בין התחנות (${d.spurOsrmM} מ')` : "לא נבדק בניווט";
+      return { verdict: "ספק", reason: `בין "${d.fromName}" ל-"${d.toName}" הקו מסתובב בשלוחה של ${m} מ' הלוך-חזור, עד התחנה "${d.apexName}" שאף קו לא עוצר בה. ${nav} — ייתכן שזה המקום הקרוב להסתובב.`, fallback: true };
+    }
+    return { verdict: "אמיתי", reason: `בין "${d.fromName}" ל-"${d.toName}" המסלול יוצא לשלוחה וחוזר בה לאותה נקודה (${m} מ' הלוך-חזור), עד התחנה "${d.apexName}" שהקו לא עוצר בה, וממשיך באותו כיוון — נסיעה מיותרת.`, fallback: true };
+  }
+  if (d.kind === "sibling") {
+    return { verdict: "אמיתי", reason: `בין "${d.fromName}" ל-"${d.toName}", בלי תחנות בדרך, החלופה הזו נוסעת ${Math.round(d.lineRoadKm * 1000)} מ', וחלופה אחרת של אותו קו (${d.refName || d.refNumber}) מחברת את אותן תחנות ב-${Math.round(d.refRoadKm * 1000)} מ'.`, fallback: true };
+  }
+  if (d.kind === "repeat" && d.ring) {
+    // סיבוב סגור: נבדק מול ניווט (OSRM) מהכניסה ליציאה. בלי בדיקה — ספק (יכול להיות רמפה במחלף בלי חלופה)
+    const m = Math.round((d.excessKm || 0) * 1000);
+    if (d.ringVerified) return { verdict: "אמיתי", reason: `בין "${d.fromName}" ל-"${d.toName}", בלי תחנות בדרך, המסלול מקיף סיבוב סגור של ${m} מ' וחוזר לאותה נקודה, ובניווט אפשר להמשיך משם בלי הסיבוב (${Math.round(d.ringOsrmM || 0)} מ') — נסיעה מיותרת.`, fallback: true };
+    return { verdict: "ספק", reason: `בין "${d.fromName}" ל-"${d.toName}", בלי תחנות בדרך, המסלול מקיף סיבוב סגור של ${m} מ' וחוזר לאותה נקודה. לא נבדק בניווט — ייתכן שזו רמפה במחלף בלי דרך אחרת.`, fallback: true };
+  }
+  if (d.kind === "repeat") {
+    return { verdict: "אמיתי", reason: `בין "${d.fromName}" ל-"${d.toName}", בלי תחנות בדרך, המסלול נוסע שוב ${Math.round((d.excessKm || 0) * 1000)} מ' באותו כיוון על דרך שהקו כבר עבר בה (לולאה כפולה או סיבוב נוסף) — נסיעה מיותרת.`, fallback: true };
+  }
   const extra = d.excessKm != null ? d.excessKm : ((d.lineRoadKm || 0) - (d.refRoadKm || 0));
   const ratio = d.ratio || (d.refRoadKm > 0 ? d.lineRoadKm / d.refRoadKm : 0);
   const NOISE_FLOOR_KM = 0.06; // 60 מ' — מתחת לזה: רעש דגימה, לא עיקוף
@@ -1574,6 +1613,22 @@ function fallbackVerdict(d) {
   const eax = entryAxisDisqualified(d);
   if (eax.bad) {
     return { verdict: eax.verdict || "לא ניתן להשוואה", reason: eax.reason, fallback: true };
+  }
+  // שער 1.6 — לולאה גאומטרית ודאית: נסיגה-עצמית ≥150 מ' היא נסיעה כפולה על אותו כביש. נבדקת
+  // אחרי הפסילות (ציר כניסה, כיוון הפוך, קו-ייחוס במסוף) ולא במקטע הראשון/האחרון.
+  const loop = selfBacktrackLoop(d);
+  if (loop) return loop;
+  // שער 1.65 — לפי shape_dist_traveled של משרד התחבורה שני הקווים נוסעים בין התחנות כמעט אותו
+  // מרחק: ההפרש שנמדד נובע מהשרטוט או מההצמדה, לא מעיקוף.
+  // (רק כשה-shape עצמו מתאים למרחק של משרד התחבורה — shape ארוך מהמרחק הרשמי הוא הבאג עצמו)
+  if (d.gtfsKm != null && d.refGtfsKm != null && d.gtfsKm - d.refGtfsKm < Math.max(NOISE_FLOOR_KM, 0.05 * d.refGtfsKm)) {
+    if (Math.abs((d.lineRoadKm || 0) - d.gtfsKm) <= Math.max(NOISE_FLOOR_KM, 0.05 * d.gtfsKm)) {
+      return { verdict: "רעש", reason: `לפי משרד התחבורה הקו נוסע בין התחנות ${Math.round(d.gtfsKm * 1000)} מ' וקו ${d.refNumber} ${Math.round(d.refGtfsKm * 1000)} מ' — כמעט אותו מרחק. ההפרש שנמדד על המפה נובע מהשרטוט, לא מעיקוף.`, fallback: true };
+    }
+    // ה-shape ארוך מהמרחק הרשמי: אם התחנות מוקמו לפי המרחק הרשמי — זו הטעות עצמה. אם לא — אולי רק ההצמדה
+    if (d.placed === false) {
+      return { verdict: "ספק", reason: `לפי משרד התחבורה הקו נוסע בין התחנות ${Math.round(d.gtfsKm * 1000)} מ' וקו ${d.refNumber} ${Math.round(d.refGtfsKm * 1000)} מ' — כמעט אותו מרחק. ה-shape בין התחנות ארוך מהמרחק הרשמי, או שהתחנה לא מוקמה נכון.`, fallback: true };
+    }
   }
   // שער 1.7 — מסלול כמעט ישיר: אם הקו הנבדק נוסע כמעט בדיוק את המרחק האווירי בין
   // שתי התחנות (אורך-כביש ≤ ~1.12× האווירי), הוא הולך *ישר* — לא ייתכן עיקוף.
@@ -1637,16 +1692,14 @@ function fallbackVerdict(d) {
 // מריץ בוררות אחת. חסין-קריסות: כל שגיאה/תשובה לא תקינה → גיבוי 4 השערים.
 // לעולם אינו זורק — תמיד מחזיר {verdict, reason[, fallback]}.
 async function runAIVerdict(d) {
-  // לולאה-עצמית (סיבוב מיותר) — הכרעה גאומטרית ודאית, ללא צורך ב-AI.
-  if (d.kind === "selfloop") return fallbackVerdict(d);
-  // לולאה גאומטרית במקטע (נסיגה-עצמית ≥150 מ') — עיקוף ודאי שגובר על פסילת
-  // כיוון-ההגעה; מוכרע *לפני* שער ציר-הכניסה, כך שלא ייפסל כ"כיווניות מנוגדת".
-  const loop = selfBacktrackLoop(d);
-  if (loop) return loop;
-  // פסילה קשיחה לפי ציר-כניסה — מוכרעת דטרמיניסטית *לפני* פניית ה-AI, כך
-  // שהמודל לעולם אינו יכול לעקוף אותה ולסווג "עיקוף" על קווים מצירי-מוצא שונים.
+  // לולאה-עצמית, שלוחה ונסיעה חוזרת — הכרעה גאומטרית ודאית, ללא צורך ב-AI.
+  if (d.kind === "selfloop" || d.kind === "spur" || d.kind === "repeat" || d.kind === "sibling") return fallbackVerdict(d);
+  // פסילה קשיחה לפי ציר-כניסה — מוכרעת דטרמיניסטית *לפני* פניית ה-AI ולפני זיהוי הלולאה,
+  // כך שאף אחד מהם לא יסווג "עיקוף" על קווים מצירי-מוצא שונים.
   const eax = entryAxisDisqualified(d);
   if (eax.bad) return { verdict: eax.verdict || "לא ניתן להשוואה", reason: eax.reason, fallback: true };
+  const loop = selfBacktrackLoop(d);
+  if (loop) return loop;
   try {
     const txt = await aiComplete(buildVerdictPrompt(d));
     let v = null;
@@ -1888,6 +1941,24 @@ function ProblemCard({ line, active, onClick, auto, dim, members, cityName }) {
             {line.loopCount > 0 && (
               <span className="itag"><span className="idot detour"></span>{line.loopCount} סטייה</span>
             )}
+          </div>
+        </React.Fragment>
+      ) : w.type === "repeat" ? (
+        <React.Fragment>
+          <div className="card-body detour">
+            <div className="big orange">
+              <span className="num">{fmt(w.km)}</span> <span className="un">ק"מ מיותרים</span>
+            </div>
+            <div className="why">
+              <div className="why-row">
+                <span className="why-lbl">הבעיה</span>
+                <span>בין <b>{w.from.name}</b> ל-<b>{w.to.name}</b>, בלי תחנות בדרך, הקו <b>נוסע שוב</b> באותו כיוון על דרך שכבר עבר בה.</span>
+              </div>
+              <div className="why-row fix">
+                <span className="why-lbl">המלצה</span>
+                <span>לוותר על הנסיעה החוזרת — חיסכון של <b>{fmt(w.km)}</b> ק"מ בכל נסיעה.</span>
+              </div>
+            </div>
           </div>
         </React.Fragment>
       ) : w.type === "selfloop" ? (

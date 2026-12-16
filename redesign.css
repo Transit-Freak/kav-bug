@@ -304,6 +304,7 @@ body {
 .vd-noise { background: #f1f5f9; color: var(--ink-soft); border-color: #e2e8f0; }
 .vd-doubt { background: #fffbeb; color: #b45309; border-color: #fde68a; }
 .vd-incomp { background: #f8fafc; color: var(--ink-faint); border-color: #e2e8f0; border-style: dashed; }
+.vd-edge { background: #f8fafc; color: var(--ink-soft); border-color: #cbd5e1; border-style: dotted; }
 .vd-cover { background: var(--brand-xl); color: var(--brand-ink); border-color: #bae6fd; }
 .vd-mapdbt { background: #fef3c7; color: #92400e; border-color: #fde68a; }
 .report-flag { border-radius: 10px; opacity: .6; width: 34px; height: 34px; }

@@ -849,6 +849,7 @@ a.country-tab { display: block; text-align: center; text-decoration: none; }
 .vd-noise { background: var(--line); color: var(--ink-soft); }
 .vd-doubt { background: var(--med-bg); color: var(--med); }
 .vd-incomp { background: var(--bg); color: var(--ink-faint); }
+.vd-edge { background: var(--bg); color: var(--ink-soft); }
 .vd-cover { background: var(--brand-soft); color: var(--brand-ink); }
 .seg-dir, .ci-dir { font-size: 11.5px; color: var(--ink-soft); margin-top: 2px; }
 .line-mkt { font-size: 10.5px; color: var(--ink-faint); }
