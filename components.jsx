@@ -1,3 +1,5 @@
+// הנתונים (JSON) נשארים באתר של הריפו; הקוד עצמו מועתק גם ל-kavbochan.app/kavbug/
+const KB_DATA = window.KAVBUG_DATA_BASE || "";
 /* קו באג — רכיבי UI */
 
 function fmt(n, d = 1) {
@@ -595,7 +597,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
   const withGeo = React.useCallback(async (i) => {
     if (i._g == null) return i;                      // קובץ מלא — הכול כבר בפנים
     if (!geoRef.current) {
-      geoRef.current = fetch("country-geo.json?v=" + (window.KAVBUG_BUILD || ""))
+      geoRef.current = fetch(KB_DATA + "country-geo.json?v=" + (window.KAVBUG_BUILD || ""))
         .then((r) => (r.ok ? r.json() : []))
         .catch(() => []);
     }
@@ -623,9 +625,9 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
     // קודם הקובץ הרזה (~100KB — טבלה בלי גאומטריות); אם עוד לא קיים
     // בסנכרון, נסיגה לקובץ המלא. הגאומטריה נטענת בנפרד רק כשפותחים מפה.
     const v = "?v=" + (window.KAVBUG_BUILD || "");
-    fetch("country-scan-lite.json" + v)
+    fetch(KB_DATA + "country-scan-lite.json" + v)
       .then((r) => { if (!r.ok) throw new Error("no-lite"); return r.json(); })
-      .catch(() => fetch("country-scan.json" + v)
+      .catch(() => fetch(KB_DATA + "country-scan.json" + v)
         .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }))
       .then(setData)
       .catch((e) => setErr(e.message || String(e)));
@@ -633,7 +635,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
   // בדיקת ה-GPS (gps-scan.json) — נכשלת בשקט: בלי קובץ הלשונית פשוט ריקה
   React.useEffect(() => {
     if ((!open && !inline) || gpsData) return;
-    fetch("gps-scan.json?v=" + (window.KAVBUG_BUILD || ""))
+    fetch(KB_DATA + "gps-scan.json?v=" + (window.KAVBUG_BUILD || ""))
       .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
       .then((g) => setGpsData(g && Array.isArray(g.issues) ? g : { issues: [] }))
       .catch(() => setGpsData({ issues: [] }));
@@ -641,7 +643,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
   // מגמות (history.json) — נכשל בשקט (אין שורת-מגמה אם אין קובץ, לא שגיאה).
   React.useEffect(() => {
     if ((!open && !inline) || history) return;
-    fetch("history.json?v=" + (window.KAVBUG_BUILD || ""))
+    fetch(KB_DATA + "history.json?v=" + (window.KAVBUG_BUILD || ""))
       .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
       .then((h) => setHistory(Array.isArray(h) ? h : []))
       .catch(() => setHistory([]));
