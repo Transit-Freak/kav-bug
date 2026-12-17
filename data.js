@@ -1307,6 +1307,95 @@
 
   if (window.GTFS_CITIES) Object.assign(CITIES, window.GTFS_CITIES);
 
+  // ===========================================================================
+  // זמן נסיעה בבדיקת הניווט (scan-country.js): דרך קצרה יותר שלא חוסכת זמן (כביש מהיר מול כביש
+  // עם צמתים ורמזורים) היא לא עיקוף. שואלים את OSRM גם על הדרך של הקו עצמו, דרך נקודות לאורך ה-shape.
+  // ===========================================================================
+  const WAYPOINT_STEP_M = 1750;   // נקודת ביניים כל ~1.75 ק"מ לאורך ה-shape
+  const MAX_WAYPOINTS = 40;
+  const MIN_LEGS = 8;             // לפחות 8 קטעים — כדי שתהיה נקודה גם בתוך העיקוף
+  const MIN_LEG_M = 150;          // …אבל לא קטעים קצרים מ-150 מ' במקטע קצר
+  const RADIUS_M = 30;
+  const LENGTH_TOLERANCE = 0.15;  // הדרך ש-OSRM מצא דרך הנקודות — עד 15% מאורך ה-shape, אחרת הזמן לא אמין
+  const MIN_SAVING = 0.1;         // קיצור שחוסך פחות מ-10% מהזמן…
+  const MIN_SAVING_SEC = 120;     // …ופחות מ-2 דקות — כמעט לא חוסך זמן
+
+  function navHavM(a, b) {
+    const R = 6371000, T = (x) => x * Math.PI / 180;
+    const dLat = T(b[0] - a[0]), dLng = T(b[1] - a[1]);
+    return 2 * R * Math.asin(Math.sqrt(Math.sin(dLat / 2) ** 2 + Math.cos(T(a[0])) * Math.cos(T(b[0])) * Math.sin(dLng / 2) ** 2));
+  }
+  function bearing(p, q) {
+    const y = (q[1] - p[1]) * Math.cos(p[0] * Math.PI / 180), x = q[0] - p[0];
+    return Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360);
+  }
+
+  // נקודות לאורך המקטע (כולל שני הקצוות), כל אחת עם כיוון הנסיעה של ה-shape שם
+  function lineWaypoints(seg) {
+    if (!seg || seg.length < 2) return null;
+    const cum = [0];
+    for (let i = 1; i < seg.length; i++) cum.push(cum[i - 1] + navHavM(seg[i - 1], seg[i]));
+    const tot = cum[cum.length - 1];
+    if (!(tot > 20)) return null;
+    const at = (d) => {
+      d = Math.max(0, Math.min(tot, d));
+      let i = 1; while (i < seg.length - 1 && cum[i] < d) i++;
+      const a = seg[i - 1], b = seg[i], L = cum[i] - cum[i - 1] || 1, t = Math.max(0, Math.min(1, (d - cum[i - 1]) / L));
+      return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    };
+    // נקודות צפופות: כשהעיקוף כולו בין שתי נקודות, OSRM נוסע שם בדרך הקצרה עצמה
+    const n = Math.min(MAX_WAYPOINTS - 1, Math.max(1, Math.min(MIN_LEGS, Math.floor(tot / MIN_LEG_M)), Math.ceil(tot / WAYPOINT_STEP_M)));
+    const pts = [];
+    for (let k = 0; k <= n; k++) {
+      const d = tot * k / n;
+      const p0 = at(Math.max(0, d - 15)), p1 = at(Math.min(tot, d + 15));
+      if (navHavM(p0, p1) < 1) return null;
+      pts.push({ p: at(d), b: bearing(p0, p1) });
+    }
+    return { pts, lengthM: tot };
+  }
+
+  // בקשת OSRM לדרך של הקו (בלי גאומטריה)
+  function lineTimeUrl(base, seg) {
+    const w = lineWaypoints(seg);
+    if (!w) return null;
+    const coords = w.pts.map((x) => `${x.p[1].toFixed(6)},${x.p[0].toFixed(6)}`).join(";");
+    const bearings = w.pts.map((x) => `${x.b},30`).join(";");
+    const radiuses = w.pts.map(() => RADIUS_M).join(";");
+    return { url: `${base}/route/v1/driving/${coords}?bearings=${bearings}&radiuses=${radiuses}&continue_straight=true&overview=false`, lengthM: w.lengthM };
+  }
+
+  // זמן הדרך של הקו (שניות) מתשובת OSRM, רק כשהדרך שנמצאה באורך ה-shape.
+  // optM — אורך הקיצור: דרך שקרובה יותר לקיצור מאשר ל-shape היא הקיצור עצמו (העיקוף נפל בין שתי נקודות).
+  // כל קטע בין שתי נקודות נבדק לחוד: קטע קצר מדי — OSRM נסע בו בקיצור, אין זמן. קטע ארוך מדי (נקודה
+  // שנצמדה לרמפה או למסלול הנגדי) — מוחלף לפי המהירות בשאר הקטעים, כשהם לפחות 80% מהאורך.
+  function lineSecFrom(json, lengthM, optM) {
+    const r = json && json.code === "Ok" && json.routes && json.routes[0];
+    if (!r || !(r.duration > 0) || !(lengthM > 0)) return null;
+    if (optM > 0 && r.distance < (lengthM + optM) / 2) return null;
+    const legs = r.legs || [];
+    if (legs.length < 2) return Math.abs(r.distance - lengthM) <= LENGTH_TOLERANCE * lengthM ? r.duration : null;
+    const legM = lengthM / legs.length, tol = LENGTH_TOLERANCE * legM + 30;
+    let sec = 0, m = 0;
+    for (const l of legs) {
+      if (l.distance < legM - tol) return null;
+      if (l.distance <= legM + tol) { sec += l.duration; m += legM; }
+    }
+    return m >= 0.8 * lengthM && sec > 0 ? sec * lengthM / m : null;
+  }
+
+  // הקיצור כמעט לא חוסך זמן: פחות מ-10% מהזמן בדרך של הקו, וגם פחות מ-2 דקות
+  function notFaster(optSec, lineSec) {
+    return optSec > 0 && lineSec > 0 && optSec >= (1 - MIN_SAVING) * lineSec && lineSec - optSec < MIN_SAVING_SEC;
+  }
+  const minutes = (sec) => (sec > 0 ? +(sec / 60).toFixed(1) : null);
+  const minText = (sec) => { const m = sec / 60; return m < 10 ? m.toFixed(1).replace(/\.0$/, "") : String(Math.round(m)); };
+
+  // נימוק ל"ספק" כשהקיצור כמעט לא חוסך זמן
+  function slowShortcutReason(excessKm, optSec, lineSec) {
+    return `הדרך הקצרה קצרה ב-${excessKm.toFixed(1)} ק"מ, אבל כמעט לא חוסכת זמן לפי הניווט (כ-${minText(lineSec)} דק' בדרך של הקו מול כ-${minText(optSec)} דק' בקיצור).`;
+  }
+
   window.KavBugData = {
     CITIES,
     cityNames: Object.keys(CITIES),
@@ -1314,6 +1403,7 @@
     analyzeCity,
     applyRoadDistances,
     snapStopsToShape,
+    navTime: { lineWaypoints, lineTimeUrl, lineSecFrom, notFaster, minutes, slowShortcutReason },
     addCity: function (name, obj) {
       CITIES[name] = obj;
       if (!window.KavBugData.cityNames.includes(name)) window.KavBugData.cityNames.push(name);

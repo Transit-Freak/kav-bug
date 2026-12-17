@@ -97,5 +97,13 @@ const offKm = fx.gtfsOffsetM / 1000;
   ok(V.fallbackVerdict({ ...det, placed: false }).verdict === "ספק", "הכרעה: מרחק רשמי שווה, תחנה לא מוקמה — ספק");
 }
 
+// 6. CSV: מרכאות באמצע שדה (יעד "נחלת הר חב"ד") הן טקסט — לא פותחות שדה במרכאות ולא מזיזות את shape_id
+for (const f of ["scan-country.js", "gps-scan.js", "kavbug/gtfs-worker.js"]) {
+  const c = fs.readFileSync(path.join(root, f), "utf8");
+  const parseCSV = new Function(c.slice(c.indexOf("function parseCSV"), c.indexOf("function lineSplitter")) + "; return parseCSV;")();
+  const r = parseCSV('11506,272,42552794_131226,קרית מלאכי_נחלת הר חב"ד,0,150899,2');
+  ok(r.length === 7 && r[5] === "150899" && parseCSV('1,"a,b",c')[1] === "a,b", `${f}: CSV עם מרכאות באמצע שדה`);
+}
+
 if (fails) { console.error(fails + " בדיקות נכשלו"); process.exit(1); }
 console.log("snap OK");

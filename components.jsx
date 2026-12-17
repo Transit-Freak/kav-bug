@@ -35,6 +35,12 @@ var MAP_DOUBT = "חשד שרטוט/מפה";
 var EDGE_CAT = "תחנה ראשונה / אחרונה";
 function dispVerdict(i) { return (i && i.edge) ? EDGE_CAT : (i && i.verdict === "אמיתי" && i.osrmFlag === "worth-review") ? MAP_DOUBT : (i ? i.verdict : ""); }
 // "מוצא<->יעד-מק"ט#" (route_long_name) → "מוצא ← יעד" קריא
+// זמני הנסיעה לפי הניווט, כשחושבו שניהם: בדרך של הקו ובדרך הקצרה
+function navTimeText(i) {
+  if (!i || !(i.lineMin > 0) || !(i.optMin > 0)) return "";
+  const m = (x) => (x < 10 ? String(+x.toFixed(1)) : String(Math.round(x)));
+  return `בדרך של הקו כ-${m(i.lineMin)} דק', בדרך הקצרה כ-${m(i.optMin)} דק'`;
+}
 function fmtDir(d) {
   if (!d) return "";
   const parts = String(d).split("<->");
@@ -842,6 +848,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
                         <td>{i.operator}</td>
                         <td className="seg">{i.rd || i.dir ? <div className="seg-dir" title="כיוון הנסיעה של הקו שבו נמצא המקטע">🧭 {i.rd ? fmtRd(i.rd) : null}{i.rd && i.dir ? <> · </> : null}{i.dir ? fmtDir(i.dir) : null}</div> : null}{i.from} → {i.to}{i.city ? <span className="seg-city" title="העיר של המקטע השגוי"> · 📍 {i.city}</span> : null}{onPick && hasGeo ? <span className="map-ico"> 🗺️</span> : null}
                           {isNav && i.optKm != null ? <div className="nav-km">האוטובוס {fmt(i.optKm + (i.excessKm || 0))} ק"מ · הדרך הקצרה ברכב {fmt(i.optKm)} ק"מ</div> : null}
+                          {isNav && navTimeText(i) ? <div className="nav-km">{navTimeText(i)}</div> : null}
                           {isGps && i.segKm != null ? <div className="nav-km">מתוכנן {fmt(i.segKm)} ק"מ · בפועל {fmt(i.gpsKm)} ק"מ</div> : null}
                           {isGps && GPS_EVIDENCE[i.evidence] ? <div className="nav-km">{GPS_EVIDENCE[i.evidence]}</div> : null}
                           {(isNav || isGps) && i.reason ? <div className="nav-reason">{i.reason}</div> : null}</td>
@@ -2223,4 +2230,4 @@ class RootSafe extends React.Component {
   }
 }
 
-Object.assign(window, { RootSafe, TopBar, Panel, ReportPanel, Stats, ProblemCard, UploadModal, InfoModal, CountryModal, IssueReportModal, CITY_PRESETS, fmt, SEV_LABEL, KAVBUG_VERSION, runAIVerdict, buildVerdictPrompt, dirLabel, aiComplete, aiAvailable, fallbackVerdict, stripArabic });
+Object.assign(window, { navTimeText, RootSafe, TopBar, Panel, ReportPanel, Stats, ProblemCard, UploadModal, InfoModal, CountryModal, IssueReportModal, CITY_PRESETS, fmt, SEV_LABEL, KAVBUG_VERSION, runAIVerdict, buildVerdictPrompt, dirLabel, aiComplete, aiAvailable, fallbackVerdict, stripArabic });

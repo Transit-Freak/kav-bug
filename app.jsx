@@ -368,6 +368,7 @@ function CountryIssuePanel({ issue, onBack, onClose }) {
         {isNav && busKm != null ? (
           <p className="ci-reason"><b>האוטובוס {fmt(busKm)} ק"מ · הדרך הקצרה ברכב {fmt(issue.optKm)} ק"מ</b></p>
         ) : null}
+        {navTimeText(issue) ? <p className="ci-reason">{navTimeText(issue)}</p> : null}
         <div className="ci-metrics">
           <div className="ci-m"><b>{fmt(issue.excessKm)}</b><span>ק"מ מיותרים</span></div>
           {issue.wasteDayKm != null

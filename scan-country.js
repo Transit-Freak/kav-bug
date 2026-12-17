@@ -136,11 +136,34 @@ async function osrmRoute(A, B, curb = true) {
   const q = curb ? "approaches=curb;curb&" : "";
   const distJ = await osrmFetch(`${base}?${q}overview=false`, 4);
   if (!distJ || distJ.code !== "Ok" || !distJ.routes || !distJ.routes[0]) return null;
-  const km = distJ.routes[0].distance / 1000;
+  const km = distJ.routes[0].distance / 1000, sec = distJ.routes[0].duration;
   const geoJ = await osrmFetch(`${base}?${q}overview=full&geometries=geojson`, 3);
   const rt = geoJ && geoJ.code === "Ok" && geoJ.routes && geoJ.routes[0];
   const route = rt && rt.geometry ? rt.geometry.coordinates.map((c) => [c[1], c[0]]) : null;
-  return { km, route };
+  return { km, sec, route };
+}
+// זמן הנסיעה בדרך של הקו עצמו (שניות) — OSRM דרך נקודות לאורך ה-shape, עם כיוון הנסיעה בכל נקודה.
+// null כשאין תשובה, או כשהדרך שנמצאה לא באורך ה-shape או קרובה לאורך הקיצור (optM)
+const timeStats = { requests: 0, ok: 0, untrusted: 0 };
+const lineJsonCache = new Map();
+async function lineTime(seg, optM) {
+  const T = D.navTime.lineTimeUrl(OSRM_BASE, seg);
+  if (!T) return null;
+  let j = lineJsonCache.get(T.url);
+  if (j === undefined) { j = await osrmFetch(T.url, 2); timeStats.requests++; lineJsonCache.set(T.url, j); }
+  const sec = D.navTime.lineSecFrom(j, T.lengthM, optM);
+  if (sec) timeStats.ok++; else if (j && j.code === "Ok") timeStats.untrusted++;
+  return sec;
+}
+// זמן הקיצור באותה צורה כמו בסריקת הניווט ובזמן של הקו: מנקודות הקצה של המקטע, עם כיוון הנסיעה שם
+async function shortcutTime(seg) {
+  const brg = (p, q) => Math.round((Math.atan2((q[1] - p[1]) * Math.cos(p[0] * Math.PI / 180), q[0] - p[0]) * 180 / Math.PI + 360) % 360);
+  const p0 = seg[0], p0n = seg[1], p1 = seg[seg.length - 1], p1p = seg[seg.length - 2];
+  if (!p0n || havM(p0, p0n) < 1 || havM(p1p, p1) < 1) return null;
+  const j = await osrmFetch(`${OSRM_BASE}/route/v1/driving/${p0[1]},${p0[0]};${p1[1]},${p1[0]}?bearings=${brg(p0, p0n)},30;${brg(p1p, p1)},30&radiuses=50;50&overview=false`, 2);
+  timeStats.requests++;
+  const r = j && j.code === "Ok" && j.routes && j.routes[0];
+  return r && r.duration > 0 ? { sec: r.duration, m: r.distance } : null;
 }
 
 // ---- מסנני סריקת הניווט ----
@@ -231,13 +254,14 @@ function sameDistanceForAll(pd) {
 }
 
 // =====================  פענוח CSV/ZIP (מותאם מ-gtfs-worker.js)  =============
+// מרכאות פותחות שדה רק בתחילתו; מרכאות באמצע (מתנ"ס, חב"ד ביעד הנסיעה) הן חלק מהטקסט
 function parseCSV(line) {
   if (line.indexOf('"') < 0) return line.split(",");
   const out = []; let cur = "", q = false;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (q) { if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
-    else { if (c === '"') q = true; else if (c === ",") { out.push(cur); cur = ""; } else cur += c; }
+    else { if (c === '"' && (i === 0 || line[i - 1] === ",")) q = true; else if (c === ",") { out.push(cur); cur = ""; } else cur += c; }
   }
   out.push(cur); return out;
 }
@@ -695,7 +719,7 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
         if (j && ["Ok", "NoRoute", "NoSegment"].includes(j.code)) responses++;
         else failures++;
         const r = j && j.code === "Ok" && j.routes && j.routes[0];
-        o = r ? { km: r.distance / 1000, route: r.geometry.coordinates.map((c) => [c[1], c[0]]) } : null;
+        o = r ? { km: r.distance / 1000, sec: r.duration, route: r.geometry.coordinates.map((c) => [c[1], c[0]]) } : null;
         cache.set(ck, o);
       }
       if (!o || !(o.km > 0)) return;
@@ -724,6 +748,9 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
       const tripsDay = L._tripsDay || 0;
       const gps = gpsSectionCheck(L, pr.i, pr.i);
       const gv = gps && V.gpsVerdict({ gps, fromName: a.name, toName: b.name });
+      // זמן: הקיצור קצר יותר, אבל האם הוא גם מהיר יותר מהדרך של הקו?
+      const lineSec = await lineTime(seg, o.km * 1000);
+      const slow = D.navTime.notFaster(o.sec, lineSec);
       issues.push({
         line: L.number, operator: L.operator, dir: (L.name || "").trim(), rd: L._desc || "",
         type: "ניווט", from: a.name, to: b.name,
@@ -732,7 +759,9 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
         ref: null, excessKm: +excess.toFixed(3), tripsDay, wasteDayKm: +(excess * tripsDay).toFixed(1),
         ratio: +ratio.toFixed(2), verdict: gv ? "אמיתי" : "ספק",
         edge: edge ? 1 : 0, gps: gps || null, gpsConfirmed: gv ? 1 : 0,
-        reason: `${gv ? gv.reason + " " : ""}המסלול בין התחנות ארוך ב-${Math.round(excess * 1000)} מ' (פי ${ratio.toFixed(2)}) מהדרך הקצרה ברכב (${Math.round(o.km * 1000)} מ', מאותו כביש ובאותו כיוון נסיעה). ${uncovered ? "אף קו אוטובוס לא נוסע בדרך הקצרה הזו." : "אוטובוסים אחרים נוסעים בדרך הקצרה."}${edge ? " המקטע הראשון או האחרון בנסיעה (יציאה ממסוף או כניסה אליו)." : ""} ייתכן נתיב תח"צ, איסור פנייה או מסוף — לבדיקה.`,
+        optSec: o.sec ? Math.round(o.sec) : null, lineSec: lineSec ? Math.round(lineSec) : null,
+        optMin: D.navTime.minutes(o.sec), lineMin: D.navTime.minutes(lineSec), notFaster: slow ? 1 : 0,
+        reason: `${gv ? gv.reason + " " : ""}${slow && !gv ? D.navTime.slowShortcutReason(excess, o.sec, lineSec) + " " : ""}המסלול בין התחנות ארוך ב-${Math.round(excess * 1000)} מ' (פי ${ratio.toFixed(2)}) מהדרך הקצרה ברכב (${Math.round(o.km * 1000)} מ', מאותו כביש ובאותו כיוון נסיעה). ${uncovered ? "אף קו אוטובוס לא נוסע בדרך הקצרה הזו." : "אוטובוסים אחרים נוסעים בדרך הקצרה."}${edge ? " המקטע הראשון או האחרון בנסיעה (יציאה ממסוף או כניסה אליו)." : ""} ייתכן נתיב תח"צ, איסור פנייה או מסוף — לבדיקה.`,
         seg: r5(seg), refGeom: null, lineShape: null, optKm: +o.km.toFixed(3), optRatio: +ratio.toFixed(2), optRoute: r5(o.route), _nav: 1,
       });
     };
@@ -743,8 +772,9 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
       if (done % 8000 < POOL) console.error("  ניווט:", done, "/", pairs.length, "| חשודים:", found);
     }
     if (!requests || failures) throw new Error(`סריקת ניווט לא הושלמה: ${responses}/${requests} תשובות, ${failures} כשלים; לא מפרסמים דוח חלקי`);
-    global.navigationScan = { ...navigationScan, status: "completed", requests, responses, failures, found, skipped, completedAt: new Date().toISOString() };
+    global.navigationScan = { ...navigationScan, status: "completed", requests, responses, failures, found, skipped, timeRequests: timeStats.requests, timeOk: timeStats.ok, completedAt: new Date().toISOString() };
     console.error("  ניווט הסתיים — מקטעים חשודים:", found, "| בקשות:", requests, "| תשובות:", responses, "| סוננו:", JSON.stringify(skipped));
+    console.error("  זמן בדרך של הקו — בקשות:", timeStats.requests, "| זמן אמין:", timeStats.ok, "| אורך לא תואם:", timeStats.untrusted, "| הקיצור כמעט לא חוסך זמן:", issues.filter((x) => x._nav && x.notFaster).length);
     issues.sort((a, b) => b.excessKm - a.excessKm);
   }
 
@@ -790,13 +820,30 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
     osrmOk++;
     it.optKm = +o.km.toFixed(3);
     it.optRatio = +(segKm(seg) / o.km).toFixed(2);
+    if (o.sec) { it.optSec = Math.round(o.sec); it.optMin = D.navTime.minutes(o.sec); }
     it.optRoute = r5(thinP(o.route, 0.00003));
     // שלוחה / נסיעה חוזרת / סיבוב: היחס לדרך הקצרה במקטע כולו לא אומר כלום על לולאה קצרה בתוכו
     // (שם ההכרעה כבר נעשתה לפי צורת המסלול, הניווט מהכניסה ליציאה ו-GPS)
     const shapeKind = ["spur", "repeat"].includes(it.type);
     if (it.verdict === "ספק" && !shapeKind) {
       // פתרון "ספק" לפי היחס לאופטימום האובייקטיבי — אין הכרעה קיימת לדרוס
-      if (it.optRatio >= 1.5) { it.verdict = "אמיתי"; it.reason = `הקו נוסע פי ${it.optRatio} מהדרך הקצרה בכביש (ניווט OSRM: ${Math.round(o.km * 1000)} מ') — עיקוף אמיתי לפי אמת אובייקטיבית.`; }
+      // לפני "אמיתי" לפי היחס: גם הזמן — קיצור שכמעט לא חוסך זמן משאיר "ספק"
+      // (שני הזמנים באותה שיטה: כיוון נסיעה בנקודות, בלי "צד המדרכה")
+      let lineSec = null, sc = null;
+      if (it.optRatio >= 1.5) {
+        sc = await shortcutTime(seg);
+        if (!OSRM_LOCAL) await sleep(2000);
+        if (sc) {
+          lineSec = await lineTime(seg, sc.m);
+          if (!OSRM_LOCAL) await sleep(2000);
+          it.optSec = Math.round(sc.sec); it.optMin = D.navTime.minutes(sc.sec);
+          if (lineSec) { it.lineSec = Math.round(lineSec); it.lineMin = D.navTime.minutes(lineSec); }
+        }
+      }
+      if (it.optRatio >= 1.5 && sc && D.navTime.notFaster(sc.sec, lineSec)) {
+        it.notFaster = 1;
+        it.reason = D.navTime.slowShortcutReason((segKm(seg) * 1000 - sc.m) / 1000, sc.sec, lineSec) + " " + it.reason;
+      } else if (it.optRatio >= 1.5) { it.verdict = "אמיתי"; it.reason = `הקו נוסע פי ${it.optRatio} מהדרך הקצרה בכביש (ניווט OSRM: ${Math.round(o.km * 1000)} מ') — עיקוף אמיתי לפי אמת אובייקטיבית.`; }
       else if (it.optRatio <= 1.2) { it.verdict = "לא ניתן להשוואה"; it.reason = `הקו נוסע במסלול קרוב-לאופטימלי (פי ${it.optRatio} מהדרך הקצרה בכביש) — אין עיקוף מיותר בפועל.`; }
       // 1.2–1.5: גבולי — נשאר "ספק"
     } else if (it.verdict === "אמיתי" && !shapeKind && !it.gpsConfirmed && it.optRatio >= 1.0 && it.optRatio <= 1.2) {
@@ -812,7 +859,7 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
       it.osrmFlag = "worth-review";
     }
   }
-  console.error("  OSRM ענה עבור", osrmOk, "מתוך", osrmIssues.length, "מקטעים.");
+  console.error("  OSRM ענה עבור", osrmOk, "מתוך", osrmIssues.length, "מקטעים. | בקשות זמן בדרך של הקו (סה\"כ):", timeStats.requests);
 
   // בונים מחדש את הפילוח + הבזבוז אחרי הסיווג-מחדש
   for (const k of Object.keys(byVerdict)) delete byVerdict[k];
@@ -860,9 +907,9 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
   fs.writeFileSync(outPrefix.replace(/country-scan$/, "country-geo") + ".json", JSON.stringify(geo));
 
   const esc = (s) => '"' + String(s == null ? "" : s).replace(/"/g, '""') + '"';
-  const header = ["verdict", "line", "operator", "type", "from", "to", "ref", "excessKm", "tripsDay", "wasteDayKm", "ratio", "lat", "lng", "reason", "edge"];
+  const header = ["verdict", "line", "operator", "type", "from", "to", "ref", "excessKm", "tripsDay", "wasteDayKm", "ratio", "lat", "lng", "reason", "edge", "optMin", "lineMin"];
   const csv = [header.join(",")].concat(
-    issues.map((i) => [i.verdict, i.line, i.operator, i.type, i.from, i.to, i.ref, i.excessKm, i.tripsDay, i.wasteDayKm, i.ratio, i.lat, i.lng, i.reason, i.edge ? 1 : 0].map(esc).join(","))
+    issues.map((i) => [i.verdict, i.line, i.operator, i.type, i.from, i.to, i.ref, i.excessKm, i.tripsDay, i.wasteDayKm, i.ratio, i.lat, i.lng, i.reason, i.edge ? 1 : 0, i.optMin, i.lineMin].map(esc).join(","))
   ).join("\n");
   fs.writeFileSync(outPrefix + ".csv", "﻿" + csv); // BOM כדי שעברית תיפתח נכון באקסל
 
