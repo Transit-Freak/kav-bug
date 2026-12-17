@@ -16,6 +16,7 @@ const AGENCY_COLORS = {
 const DEFAULT_COLOR = "#5b6470";
 
 // --- פירוק שורת CSV (עם תמיכה במרכאות) ---
+// מרכאות פותחות שדה רק בתחילתו; מרכאות באמצע (מתנ"ס, חב"ד ביעד הנסיעה) הן חלק מהטקסט
 function parseCSV(line) {
   if (line.indexOf('"') < 0) return line.split(","); // מסלול מהיר
   const out = [];
@@ -26,7 +27,7 @@ function parseCSV(line) {
       if (c === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; }
       else cur += c;
     } else {
-      if (c === '"') q = true;
+      if (c === '"' && (i === 0 || line[i - 1] === ",")) q = true;
       else if (c === ",") { out.push(cur); cur = ""; }
       else cur += c;
     }
