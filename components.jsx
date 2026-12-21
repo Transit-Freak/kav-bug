@@ -548,8 +548,8 @@ const GPS_EVIDENCE = { strong: "ראיה חזקה: האוטובוסים נראו
 const KB_TP = (() => { try { return window.KBToolPrefs ? (window.KBToolPrefs("kavbug") || {}) : {}; } catch (e) { return {}; } })();
 // מסנן ההכרעה ההתחלתי של כל לשונית
 function tabFilter(t) {
-  if (t === "lines") return typeof KB_TP.vf === "string" && KB_TP.vf ? KB_TP.vf : "אמיתי";
-  if (t === "gps") return typeof KB_TP.vfg === "string" && KB_TP.vfg ? KB_TP.vfg : "הכל";
+  if (t === "lines") return ["אמיתי", "חשד שרטוט/מפה", "כיסוי לגיטימי", "ספק", "לא ניתן להשוואה", "רעש", "תחנה ראשונה / אחרונה", "הכל"].includes(KB_TP.vf) ? KB_TP.vf : "אמיתי";
+  if (t === "gps") return ["חשד לקידוד מיותר", "דילוג על תחנות", "כנראה עבודות תשתית", "הכל"].includes(KB_TP.vfg) ? KB_TP.vfg : "הכל";
   return "הכל";
 }
 function countryHashTab() {
