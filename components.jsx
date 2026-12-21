@@ -543,9 +543,24 @@ function isGpsIssue(i) { return !!(i && i.type === "gps"); }
 // כמה חזקה הראיה לממצא GPS (gps-scan.js, שדה evidence)
 const GPS_EVIDENCE = { strong: "ראיה חזקה: האוטובוסים נראו ב-GPS מחוץ למסלול המתוכנן", near: "ראיה בינונית: נקודות ה-GPS בקטע קרובות למסלול המתוכנן" };
 // הלשונית הפעילה: "lines" (ברירת מחדל) | "nav" (#nav) | "gps" (#gps)
+// ההגדרות מהאזור האישי של הקו הבוחן (kavbochan.app/account → קו באג, my-place.js): מצב הפתיחה של הדוח הארצי.
+// המפתחות vtab/vf/vfg/vsort/vcity; המפתחות on/sc/ty/real/km/day/seen שייכים להתראות של האזור האישי
+const KB_TP = (() => { try { return window.KBToolPrefs ? (window.KBToolPrefs("kavbug") || {}) : {}; } catch (e) { return {}; } })();
+// מסנן ההכרעה ההתחלתי של כל לשונית
+function tabFilter(t) {
+  if (t === "lines") return ["אמיתי", "חשד שרטוט/מפה", "כיסוי לגיטימי", "ספק", "לא ניתן להשוואה", "רעש", "תחנה ראשונה / אחרונה", "הכל"].includes(KB_TP.vf) ? KB_TP.vf : "אמיתי";
+  if (t === "gps") return ["חשד לקידוד מיותר", "דילוג על תחנות", "כנראה עבודות תשתית", "הכל"].includes(KB_TP.vfg) ? KB_TP.vfg : "הכל";
+  return "הכל";
+}
 function countryHashTab() {
   if (window.__kbCountryTab) return window.__kbCountryTab;
-  try { const h = decodeURIComponent((window.location.hash || "").slice(1)); return h === "nav" || h === "gps" ? h : "lines"; } catch (e) { return "lines"; }
+  try {
+    const h = decodeURIComponent((window.location.hash || "").slice(1));
+    if (h === "nav" || h === "gps") return h;
+    // בלי לשונית בכתובת (ובלי קישור עמוק אחר) — הלשונית שנבחרה באזור האישי
+    if (!h && (KB_TP.vtab === "nav" || KB_TP.vtab === "gps")) return KB_TP.vtab;
+    return "lines";
+  } catch (e) { return "lines"; }
 }
 function isNavHash() { return countryHashTab() === "nav"; }
 // לשוניות, שורות וחיפוש-עיר הם קישורים אמיתיים (נפתחים בלשונית חדשה ב-Ctrl/גלגלת/לחיצה ארוכה).
@@ -564,7 +579,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
   const [err, setErr] = React.useState(null);
   const [history, setHistory] = React.useState(null); // מגמות: [{date,totalLines,realCount,totalWasteDayKm}]
   const [reportIssue, setReportIssue] = React.useState(null); // עיקוף שנבחר לדיווח (🚩) | null
-  const [filter, setFilter] = React.useState(() => countryHashTab() !== "lines" ? "הכל" : "אמיתי");
+  const [filter, setFilter] = React.useState(() => tabFilter(countryHashTab()));
   const [gpsData, setGpsData] = React.useState(null); // gps-scan.json — לשונית "לפי GPS בפועל"
   // שתי לשוניות באותה כתובת: "lines" = השוואה לקווים אחרים (ברירת המחדל, כמו תמיד),
   // "nav" = השוואה לניווט ברכב (type "ניווט"). הלשונית נשמרת ב-#nav בלבד — לא נוגעים
@@ -573,7 +588,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
   const [tab, setTabRaw] = React.useState(() => countryHashTab());
   const setTab = React.useCallback((t, keepFilter) => {
     setTabRaw(t); window.__kbCountryTab = t; // נשמר גם כשהרשימה מתחלפת בפאנל-עיקוף וחוזרת
-    if (!keepFilter) setFilter(t === "lines" ? "אמיתי" : "הכל");
+    if (!keepFilter) setFilter(tabFilter(t));
     try {
       const cur = decodeURIComponent((window.location.hash || "").slice(1));
       const base = window.location.pathname + window.location.search;
@@ -583,7 +598,7 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
     } catch (e) { /* ignore */ }
   }, []);
   const [q, setQ] = React.useState("");
-  const [sort, setSort] = React.useState("waste"); // "waste" = מבזבז/יום | "excess" = ק"מ מיותרים
+  const [sort, setSort] = React.useState(KB_TP.vsort === "excess" ? "excess" : "waste"); // "waste" = מבזבז/יום | "excess" = ק"מ מיותרים
   const [cityText, setCityText] = React.useState("");
   const [city, setCity] = React.useState(null); // { name, bbox:[minLat,minLng,maxLat,maxLng] } | null
   const [cityGeo, setCityGeo] = React.useState({ status: "idle" }); // idle|locating|error
@@ -618,6 +633,11 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
     const h = decodeURIComponent((window.location.hash || "").slice(1));
     let m = h.match(/^עיר\/(.+)$/);
     if (m) { setCityText(m[1]); lookupCity(m[1]); return; }
+    // "לפתוח על העיר שלי" (האזור האישי) — רק בלי קישור עמוק לעיר או לעיקוף
+    if (KB_TP.vcity === "mine" && !/^עיקוף\//.test(h) && window.KBMyCity) {
+      const mc = window.KBMyCity("kavbug");
+      if (mc) { setCityText(mc); lookupCity(mc); return; }
+    }
     m = h.match(/^עיקוף\/(.+)$/);
     if (m) {
       const [ln, op, from, to] = m[1].split("~").map((x) => { try { return decodeURIComponent(x); } catch (e) { return x; } });
