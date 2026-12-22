@@ -17,6 +17,14 @@ function nextWeeklyRun(from) {   // השם ההיסטורי נשמר; הסריק
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + addDays, 7, 30, 0));
 }
 
+// מועד העדכון הבא לפי תאריך הנתונים: אם המועד כבר עבר והנתונים לא התעדכנו — "מתעכב", לא שעה שהייתה
+function nextRunText(generatedAt, now) {
+  const t = now ? new Date(now) : new Date();
+  const next = nextWeeklyRun(generatedAt || t);
+  if (generatedAt && t.getTime() > next.getTime()) return "העדכון הבא מתעכב. הנתונים הם מ-" + new Date(generatedAt).toLocaleDateString("he-IL", { timeZone: "Asia/Jerusalem" });
+  return "העדכון האוטומטי הבא: " + next.toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
 const SEV_LABEL = { high: "חמור", medium: "בינוני", low: "קל", ok: "תקין" };
 
 // גרסת האפליקציה — *גרסה אחת ליום*: כל השינויים של אותו יום מתועדים תחת אותו
@@ -410,7 +418,7 @@ function TopBar({ query, setQuery, onSelect, cityNames, onUpload, onInfo, onRepo
       <div className="search" ref={ref}>
         <input
           value={query}
-          placeholder="הקלידו שם עיר (למשל: ירושלים)…"
+          placeholder="הקלידו עיר לסינון הדוח (למשל: ירושלים)…"
           onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
           onFocus={() => setOpen(true)}
           onKeyDown={(e) => {
@@ -550,7 +558,7 @@ const KB_TP = (() => { try { return window.KBToolPrefs ? (window.KBToolPrefs("ka
 function tabFilter(t) {
   if (t === "lines") return ["אמיתי", "חשד שרטוט/מפה", "כיסוי לגיטימי", "ספק", "לא ניתן להשוואה", "רעש", "תחנה ראשונה / אחרונה", "הכל"].includes(KB_TP.vf) ? KB_TP.vf : "אמיתי";
   if (t === "gps") return ["חשד לקידוד מיותר", "דילוג על תחנות", "כנראה עבודות תשתית", "הכל"].includes(KB_TP.vfg) ? KB_TP.vfg : "הכל";
-  return "הכל";
+  return "אמיתי";
 }
 function countryHashTab() {
   if (window.__kbCountryTab) return window.__kbCountryTab;
@@ -747,13 +755,14 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
   const content = (
     <>
         <div className="country-city">
-          <input
+          {/* בדף הראשי העיר נבחרת בשדה החיפוש שלמעלה (שדה אחד); בחלון נפרד — כאן */}
+          {!inline && <><input
             className="country-cityinput" value={cityText}
             placeholder="הקלידו עיר (למשל: באר שבע) — או השאירו ריק לכל הארץ"
             onChange={(e) => setCityText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") lookupCity(cityText); }}
           />
-          <button className="btn-secondary country-citybtn" onClick={() => lookupCity(cityText)}>אתר</button>
+          <button className="btn-secondary country-citybtn" onClick={() => lookupCity(cityText)}>אתר</button></>}
           {city && <button className="chip chip-city on" onClick={() => { setCity(null); setCityText(""); setCityGeo({ status: "idle" }); }}>✕ {city.name}</button>}
           {cityGeo.status === "locating" && <span className="modal-hint" style={{ margin: 0 }}>מאתר…</span>}
           {cityGeo.status === "error" && <span className="modal-hint" style={{ margin: 0, color: "var(--high)" }}>העיר לא נמצאה</span>}
@@ -797,12 +806,14 @@ function CountryModal({ open, onClose, onPick, initialCity, inline }) {
               {city
                 ? <>{city.name} · <b>{cityReal}</b> עיקופים אמיתיים{cityWaste ? <> · <b>{cityWaste.toLocaleString("he-IL")} ק"מ מבוזבזים ביום עמוס</b></> : null}</>
                 : <>{Number(data.totalLines).toLocaleString("he-IL")} קווים נסרקו · <b>{issues.filter((i) => dispVerdict(i) === "אמיתי").length}</b> עיקופים אמיתיים · <b>{Math.round(issues.filter((i) => dispVerdict(i) === "אמיתי").reduce((s2, i) => s2 + (i.wasteDayKm || 0), 0)).toLocaleString("he-IL")} ק"מ מבוזבזים ביום עמוס</b></>}
+              {" · "}<b>{cityIssues.filter((i) => !i.edge).length}</b> מקטעים
+              {cityIssues.some((i) => i.edge) ? " · ועוד " + cityIssues.filter((i) => i.edge).length + " בתחנה ראשונה / אחרונה" : ""}
               {data.generatedAt ? " · עודכן " + new Date(data.generatedAt).toLocaleDateString("he-IL") : ""}
               {onPick ? " · לחצו על שורה כדי להציג על המפה 🗺️" : ""}
             </p>
             )}
             <p className="modal-hint next-run">
-              🕐 העדכון האוטומטי הבא: {nextWeeklyRun().toLocaleString("he-IL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+              🕐 {nextRunText(data.generatedAt)}
             </p>
             {spark && (
               <div className="kb-spark" style={{ margin: "6px 0 10px" }}>
