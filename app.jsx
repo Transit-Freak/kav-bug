@@ -544,7 +544,7 @@ function KavBug() {
   React.useEffect(() => {
     const map = L.map(mapEl.current, {
       zoomControl: false, attributionControl: true, preferCanvas: true,
-    }).setView([31.252, 34.805], 12);
+    }).fitBounds([[29.5, 34.27], [33.3, 35.9]]);   // ישראל כולה עד שבוחרים ממצא או עיר
     map.attributionControl.setPrefix(false);   // רק "© OpenStreetMap" — תנאי השימוש של אריחי OSM דורשים קרדיט
     L.control.zoom({ position: "bottomleft" }).addTo(map);
     layerRef.current = L.layerGroup().addTo(map);
