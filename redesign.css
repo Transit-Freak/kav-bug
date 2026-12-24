@@ -137,6 +137,8 @@ body {
   border-radius: 22px; box-shadow: var(--shadow-md); overflow: hidden;
 }
 .panel.country-panel, .panel.ci-panel, .panel.report-panel { overflow-y: auto; }
+/* במחשב (מסך נמוך) הפאנל הוא flex בעמודה, והטבלה — שיש לה overflow — הייתה מתכווצת לשני פיקסלים: כל חלק בגובה שלו, והפאנל גולל */
+.panel.country-panel > *, .panel.ci-panel > *, .panel.report-panel > * { flex-shrink: 0; }
 .col-resizer { flex: 0 0 14px; width: 14px; background: transparent; }
 .col-resizer .cr-grip { width: 4px; height: 44px; border-radius: 4px; background: var(--ink-faint); opacity: .35; }
 .col-resizer:hover, body.col-resizing .col-resizer { background: transparent; }
