@@ -615,12 +615,12 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
       // קו-הרקע (כחול): *חלון צפוף* סביב העיקוף (3 תחנות לפני/אחרי) במקום כל הקו
       // הארוך — כך הוא צפוף ועוקב אחר הכביש (לא "מרחף") ונשאר קטן. נותן הקשר: רואים
       // את הקו נכנס ויוצא מאזור העיקוף.
-      let lineShape = null;
-      if (segIdx != null && L.stops) {
+      // כל מסלול הקו (שלמה 24.12) — מדולל ל-~40 מ', עדיין עוקב אחר הכביש. בלי shape — החלון סביב העיקוף
+      let lineShape = L.shape && L.shape.length > 1 ? thin(L.shape, 0.0009) : null;
+      if (!(lineShape && lineShape.length > 1) && segIdx != null && L.stops) {
         const a = Math.max(0, segIdx - 3), b = Math.min(L.stops.length - 1, segIdx + 4);
         lineShape = thin(sliceDense(L, a, b), 0.00003);
       }
-      if (!(lineShape && lineShape.length > 1)) lineShape = thin(L.shape, 0.0013);
       // "כיסוי שכונה": מסווגים עיקוף מחדש כ"כיסוי לגיטימי" *רק* אם קיים וריאנט של
       // אותו קו שעוצר בתחנת-ביניים *ברצף-הנסיעה* בין שתי תחנות-הקצה של המקטע,
       // והתחנה יושבת על מסלול-העיקוף. כך מבדילים בין שירות-שכונה אמיתי (קו 31: 4
@@ -745,6 +745,16 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
       found++;
       const edge = pr.i === 0 || pr.i === L.stops.length - 2 || NAV_TERMINAL.test(a.name) || NAV_TERMINAL.test(b.name);
       const r5 = (g) => g && g.map((p) => [+(+p[0]).toFixed(5), +(+p[1]).toFixed(5)]);
+      // כל מסלול הקו (כחול, שלמה 24.12), מדולל: נקודה כל ~30 מ' (m2 — מרחק² בק"מ²)
+      const thinN = (g, m2) => {
+        if (!g || g.length < 3) return g;
+        const out = [g[0]]; let last = g[0];
+        for (let k = 1; k < g.length - 1; k++) {
+          const dy = (g[k][0] - last[0]) * 111, dx = (g[k][1] - last[1]) * 89;
+          if (dy * dy + dx * dx >= m2) { out.push(g[k]); last = g[k]; }
+        }
+        out.push(g[g.length - 1]); return out;
+      };
       const tripsDay = L._tripsDay || 0;
       const gps = gpsSectionCheck(L, pr.i, pr.i);
       const gv = gps && V.gpsVerdict({ gps, fromName: a.name, toName: b.name });
@@ -762,7 +772,7 @@ function secs(ms) { return (ms / 1000).toFixed(1) + "ש'"; }
         optSec: o.sec ? Math.round(o.sec) : null, lineSec: lineSec ? Math.round(lineSec) : null,
         optMin: D.navTime.minutes(o.sec), lineMin: D.navTime.minutes(lineSec), notFaster: slow ? 1 : 0,
         reason: `${gv ? gv.reason + " " : ""}${slow && !gv ? D.navTime.slowShortcutReason(excess, o.sec, lineSec) + " " : ""}המסלול בין התחנות ארוך ב-${Math.round(excess * 1000)} מ' (פי ${ratio.toFixed(2)}) מהדרך הקצרה ברכב (${Math.round(o.km * 1000)} מ', מאותו כביש ובאותו כיוון נסיעה). ${uncovered ? "אף קו אוטובוס לא נוסע בדרך הקצרה הזו." : "אוטובוסים אחרים נוסעים בדרך הקצרה."}${edge ? " המקטע הראשון או האחרון בנסיעה (יציאה ממסוף או כניסה אליו)." : ""} ייתכן נתיב תח"צ, איסור פנייה או מסוף — לבדיקה.`,
-        seg: r5(seg), refGeom: null, lineShape: null, optKm: +o.km.toFixed(3), optRatio: +ratio.toFixed(2), optRoute: r5(o.route), _nav: 1,
+        seg: r5(seg), refGeom: null, lineShape: L.shape && L.shape.length > 1 ? r5(thinN(L.shape, 0.0009)) : null, optKm: +o.km.toFixed(3), optRatio: +ratio.toFixed(2), optRoute: r5(o.route), _nav: 1,
       });
     };
     const POOL = 8;
