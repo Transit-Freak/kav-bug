@@ -619,6 +619,7 @@ function KavBug() {
       return;
     }
     const shape = offsetRight(issue.lineShape, 5), seg = offsetRight(issue.seg, 5);
+    let diffPts = [];   // החלקים שבהם הקו והדרך הקצרה נפרדים — למיקוד המפה
     // בבעיית-ניווט "הירוק" הוא הדרך הקצרה ברכב (optRoute) במקום קו-ייחוס
     const ref = isNav ? issue.optRoute : issue.refGeom;
     // כל מסלול הקו (כחול) — רקע/הקשר, כדי שהמקטע לא "ירחף". מצויר בשתי שכבות
@@ -642,7 +643,9 @@ function KavBug() {
         L.polyline(seg, { color: ROUTE, weight: 5, opacity: 0.85, lineCap: "round", lineJoin: "round" })
           .addTo(grp).bindTooltip(`קו ${issue.line} · ${fmt(issue.optKm + issue.excessKm)} ק"מ בין התחנות`, { className: "seg-tip", sticky: true });
       }
-      const runs = wastefulRuns(issue.seg, isNav ? issue.optRoute : issue.refGeom, from, to) || [issue.seg];
+      const found = wastefulRuns(issue.seg, isNav ? issue.optRoute : issue.refGeom, from, to);
+      if (found) diffPts = diffPts.concat(...found);
+      const runs = found || [issue.seg];
       runs.forEach((run) => {
         if (!run || run.length < 2) return;
         L.polyline(offsetRight(run, 5), { color: DETOUR, weight: 9, opacity: 1, lineCap: "round", lineJoin: "round" })
@@ -666,7 +669,20 @@ function KavBug() {
     // בבירור את החלופה הקצרה. (חיתוך-לפי-התפצלות הסתיר אותו לרסיס כשהקו הנבדק
     // משוטט בשטח — קו 36.) מצויר כשכבה עליונה.
     const refDraw = ref;
-    if (refDraw && refDraw.length > 1) {
+    // בניווט (שלמה 24.12): הדרך הקצרה ברכב בולטת רק איפה שהיא נפרדת מהקו. במקטע ארוך (באר שבע–צומת גילת,
+    // 19 ק"מ) רוב הדרך משותפת, והקו הירוק לכל אורכו הסתיר את המקום שבו באמת יש הבדל. שאר הדרך — דק ושקוף
+    const navRuns = isNav && refDraw && refDraw.length > 1 && issue.seg && issue.seg.length > 1
+      ? wastefulRuns(refDraw, issue.seg, { lat: refDraw[0][0], lng: refDraw[0][1] }, { lat: refDraw[refDraw.length - 1][0], lng: refDraw[refDraw.length - 1][1] }) : null;
+    if (navRuns) {
+      L.polyline(refDraw, { color: ALT, weight: 3, opacity: 0.45, dashArray: "2 7", lineCap: "round", lineJoin: "round" })
+        .addTo(grp).bindTooltip(`הדרך הקצרה ברכב · ${fmt(issue.optKm)} ק"מ`, { className: "seg-tip", sticky: true });
+      navRuns.forEach((run) => {
+        if (!run || run.length < 2) return;
+        diffPts = diffPts.concat(run);
+        L.polyline(run, { color: ALT, weight: 7, opacity: 0.95, dashArray: "2 9", lineCap: "round", lineJoin: "round" })
+          .addTo(grp).bindTooltip(`כאן הדרך הקצרה ברכב נפרדת מהקו · ${fmt(issue.optKm)} ק"מ בסך הכול`, { className: "seg-tip", sticky: true });
+      });
+    } else if (refDraw && refDraw.length > 1) {
       L.polyline(refDraw, { color: ALT, weight: 6, opacity: 0.95, dashArray: "2 9", lineCap: "round", lineJoin: "round" })
         .addTo(grp).bindTooltip(isNav ? `הדרך הקצרה ברכב · ${fmt(issue.optKm)} ק"מ` : `הדרך הקצרה — קו ${issue.ref}`, { className: "seg-tip", sticky: true });
     }
@@ -691,6 +707,9 @@ function KavBug() {
       L.circleMarker(lp.a, { radius: 9, color: "#dc2626", fill: false, weight: 3 })
         .addTo(grp).bindTooltip(`כאן הלולאה · ${fmt(issue.excessKm)} ק"מ`, { className: "seg-tip" });
       map.fitBounds(L.latLngBounds(pts).pad(0.3), { padding: [60, 60], maxZoom: 16 });
+    } else if (isNav && diffPts.length > 1) {
+      // בניווט: ממקדים במקום שבו הקו והדרך הקצרה נפרדים, לא בכל המקטע
+      map.fitBounds(L.latLngBounds(diffPts).pad(0.4), { padding: [60, 60], maxZoom: 16 });
     } else {
       const fit = (seg && seg.length > 1) ? seg.concat(ref && ref.length > 1 ? ref : [])
         : (shape && shape.length > 1) ? shape : (seg || []).concat(ref || []);
